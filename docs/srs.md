@@ -43,7 +43,7 @@
 
 Система реалізує повний цикл продажу цифрових курсів: реєстрацію та автентифікацію користувачів, публікацію курсів авторами, пошук у каталозі, оформлення замовлення, приймання підтвердження оплати від зовнішнього платіжного провайдера та автоматичну видачу доступу до навчальних матеріалів.
 
-Внутрішній периметр системи охоплює клієнтський SPA-застосунок, API Gateway, бекенд-мікросервіси (Identity, Course, Catalog Query, Order, Access), брокер подій Apache Kafka, сховища PostgreSQL, Redis та об'єктне сховище MinIO, а також контур спостережуваності (Prometheus, Grafana).
+Система має мікросервісну архітектуру. Внутрішній периметр охоплює клієнтський SPA-застосунок, API Gateway, п'ять незалежно розгортуваних бекенд-мікросервісів (Identity, Course, Catalog Query, Order, Access), кожен із власною базою даних (PostgreSQL або Redis), брокер подій Apache Kafka, об'єктне сховище MinIO та контур спостережуваності (Prometheus, Grafana). Мікросервіси взаємодіють лише через REST (через API Gateway) та доменні події Kafka.
 
 Поза периметром системи перебувають: платіжний провайдер (PSP) та браузер кінцевого користувача.
 
@@ -148,7 +148,7 @@
 
 | ID | Вимога | Цільове значення |
 | :--- | :--- | :--- |
-| <a id="srs-nfr-scal-01"></a>SRS-NFR-SCAL-01 | Сервіси Catalog Query та Access повинні бути stateless і запускатися у кількох репліках без змін коду. | ≥ 2 репліки (`docker compose up --scale`) |
+| <a id="srs-nfr-scal-01"></a>SRS-NFR-SCAL-01 | Кожен мікросервіс повинен розгортатися та масштабуватися незалежно; сервіси Catalog Query та Access повинні бути stateless і запускатися у кількох репліках без змін коду. | ≥ 2 репліки (`docker compose up --scale`) |
 | <a id="srs-nfr-scal-02"></a>SRS-NFR-SCAL-02 | Топіки доменних подій повинні мати кількість партицій, достатню для паралельної обробки консюмерами. | ≥ 3 партиції на топік |
 
 ### 4.3. Надійність та відмовостійкість (REL)
@@ -156,10 +156,10 @@
 | ID | Вимога | Цільове значення |
 | :--- | :--- | :--- |
 | <a id="srs-nfr-rel-01"></a>SRS-NFR-REL-01 | Гарантія доставки доменних подій — At-Least-Once. Недоступність Kafka не повинна призводити до втрати подій. | 0 втрачених подій при простої брокера до 5 хв |
-| <a id="srs-nfr-rel-02"></a>SRS-NFR-REL-02 | Повторна доставка події не повинна створювати дублікатів бізнес-записів. Ідемпотентність забезпечується ключем у Redis (TTL 7 діб) та обмеженням `UNIQUE(event_id)` у PostgreSQL. | 0 дублікатів при 1000 повторних доставках |
+| <a id="srs-nfr-rel-02"></a>SRS-NFR-REL-02 | Повторна доставка події не повинна створювати дублікатів бізнес-записів. Ідемпотентність забезпечується таблицею `processed_events` з обмеженням `UNIQUE(event_id)` у власній БД консюмера. | 0 дублікатів при 1000 повторних доставках |
 | <a id="srs-nfr-rel-03"></a>SRS-NFR-REL-03 | Відмова Catalog Query Service не повинна блокувати прийом вебхуків та видачу доступу. | Ізоляція відмов між контурами Query та Command |
 | <a id="srs-nfr-rel-04"></a>SRS-NFR-REL-04 | Кожен контейнер повинен надавати кінцеві точки `/health/live` та `/health/ready` і мати політику перезапуску `restart: unless-stopped`. | 100 % сервісів |
-| <a id="srs-nfr-rel-05"></a>SRS-NFR-REL-05 | Резервне копіювання PostgreSQL (`pg_dump`) щодоби. | RPO ≤ 24 год; RTO ≤ 1 год |
+| <a id="srs-nfr-rel-05"></a>SRS-NFR-REL-05 | Резервне копіювання кожної БД PostgreSQL (`pg_dump`) щодоби. | RPO ≤ 24 год; RTO ≤ 1 год |
 
 ### 4.4. Безпека та комплаєнс (SEC)
 
@@ -230,7 +230,7 @@
 | SRS-FUN-10…12 | Catalog Query Service, Redis, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) (replay для перебудови read-моделі) |
 | SRS-FUN-13…18 | Order Service, PostgreSQL, PSP | — |
 | SRS-FUN-19…20 | Order Service (Outbox Relay), Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
-| SRS-FUN-21…24 | Access Service, PostgreSQL, Redis, MinIO | — |
+| SRS-FUN-21…24 | Access Service, access_db, MinIO | — |
 | SRS-FUN-25…26 | Web SPA (Admin), Order Service, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
 | SRS-NFR-SEC-01, SEC-04 | API Gateway (Nginx) | — |
 | SRS-NFR-OBS-01 | Prometheus, Grafana | — |

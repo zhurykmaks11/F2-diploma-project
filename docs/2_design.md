@@ -27,7 +27,7 @@ flowchart TB
   student["<b>Студент / Покупець</b><br/>[Person]<br/>Шукає курси, оплачує замовлення,<br/>отримує доступ до матеріалів"]
   author["<b>Автор курсу</b><br/>[Person]<br/>Публікує курси та матеріали"]
   admin["<b>Адміністратор платформи</b><br/>[Person]<br/>Керує ролями, контролює Outbox/DLQ і метрики"]
-  platform["<b>Платформа електронної комерції цифрових курсів</b><br/>[Software System]<br/>CQRS + Event-Driven Architecture:<br/>NestJS, Apache Kafka, PostgreSQL, Redis"]
+  platform["<b>Платформа електронної комерції цифрових курсів</b><br/>[Software System: мікросервісна архітектура]<br/>5 незалежних NestJS-мікросервісів із власними БД,<br/>CQRS + Event-Driven (Apache Kafka)"]
   psp["<b>Платіжний провайдер (PSP)</b><br/>[External System]<br/>Hosted Checkout, sandbox-режим,<br/>вебхуки з HMAC-підписом"]
 
   student -- "Каталог, замовлення, доступ<br/>[HTTPS / REST, JSON]" --> platform
@@ -55,7 +55,7 @@ flowchart TB
 | Студент / Покупець | Person | Пошук курсів, оформлення замовлення, отримання доступу до матеріалів. | [SRS-FUN-11](./srs.md#srs-fun-11), [SRS-FUN-13](./srs.md#srs-fun-13), [SRS-FUN-23](./srs.md#srs-fun-23) |
 | Автор курсу | Person | Створення та редагування курсів, завантаження файлів матеріалів. | [SRS-FUN-07](./srs.md#srs-fun-07), [SRS-FUN-08](./srs.md#srs-fun-08) |
 | Адміністратор платформи | Person | Керування ролями, контроль Outbox/DLQ, перегляд метрик. | [SRS-FUN-06](./srs.md#srs-fun-06), [SRS-FUN-25](./srs.md#srs-fun-25), [SRS-FUN-26](./srs.md#srs-fun-26) |
-| Платформа | Software System | Межі системи згідно з [SRS, розділ 2.1](./srs.md#21-межі-системи-scope). | — |
+| Платформа | Software System (мікросервісна) | Межі системи згідно з [SRS, розділ 2.1](./srs.md#21-межі-системи-scope). Усередині — 5 незалежно розгортуваних мікросервісів (деталізація на Level 2). | — |
 | Платіжний провайдер (PSP) | External System | Hosted Checkout та асинхронне повідомлення про результат оплати. Дані платіжних карток вводяться лише на сторінці PSP. | [SRS-FUN-16](./srs.md#srs-fun-16), [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-NFR-SEC-07](./srs.md#srs-nfr-sec-07) |
 
 | Зв'язок | Протокол | Призначення |
@@ -69,61 +69,94 @@ flowchart TB
 
 ### 2.1.2. C4 Level 2 — Container Diagram
 
+Система побудована за **мікросервісною архітектурою**, а не як моноліт. Діаграма фіксує такі принципи декомпозиції:
+
+- **Незалежне розгортання.** Кожен мікросервіс (Identity, Course, Catalog Query, Order, Access) — окремий NestJS-застосунок в окремому Docker-контейнері зі своїм циклом збірки та масштабування.
+- **Database-per-service.** Кожен мікросервіс володіє власною базою даних (`identity_db`, `course_db`, `order_db`, `access_db`, `catalog_read_model`); прямий доступ одного сервісу до БД іншого заборонено.
+- **Bounded contexts.** Межі сервісів збігаються з доменними контекстами: автентифікація, керування курсами, каталог, замовлення, доступ до матеріалів.
+- **Лише два канали взаємодії:** синхронний REST через API Gateway (від клієнта) та асинхронні доменні події через Apache Kafka (між сервісами). Прямих синхронних викликів між бізнес-сервісами немає (виняток — читання публічного ключа JWKS).
+- **CQRS на рівні сервісів:** Command side (Course, Order) і Query side (Catalog Query) — окремі мікросервіси з різними сховищами.
+
 ```mermaid
 flowchart TB
   user["<b>Студент / Автор / Адміністратор</b><br/>[Person, браузер]"]
-  psp["<b>Платіжний провайдер (PSP)</b><br/>[External System]<br/>Hosted Checkout, вебхуки"]
+  psp["<b>Платіжний провайдер (PSP)</b><br/>[External System]"]
 
-  subgraph platform["Платформа цифрових курсів [Software System]"]
-    direction TB
-    gw["<b>API Gateway</b><br/>[Container: Nginx]<br/>TLS 1.3, rate limiting,<br/>маршрутизація, роздача SPA"]
-    spa["<b>Web SPA</b><br/>[Container: React, TypeScript]<br/>UI студента, автора, адмін-панель"]
+  gw["<b>API Gateway</b><br/>[Container: Nginx]<br/>єдина точка входу: TLS 1.3, rate limiting, маршрутизація"]
+  spa["<b>Web SPA</b><br/>[Container: React, TypeScript]"]
 
-      identity["<b>Identity Service</b><br/>[Container: NestJS]<br/>JWT RS256, JWKS, RBAC,<br/>GDPR-анонімізація"]
-      course["<b>Course Service</b><br/>[Container: NestJS, Command]<br/>Зміна курсів, Outbox"]
-      query["<b>Catalog Query Service</b><br/>[Container: NestJS, Query]<br/>Пошук, фільтри, проєкція подій"]
-      order["<b>Order Service</b><br/>[Container: NestJS, Command]<br/>Замовлення, вебхук PSP,<br/>Outbox + Outbox Relay"]
-      access["<b>Access Service</b><br/>[Container: NestJS]<br/>Idempotent Consumer,<br/>Access Grant, presigned URL"]
-
-    kafka[["<b>Event Bus</b><br/>[Container: Apache Kafka, KRaft]<br/>course.events, order.events, *.dlq"]]
-
-      pg[("<b>Write DB</b><br/>[PostgreSQL 16]<br/>схеми: identity, course,<br/>orders, access")]
-      redis[("<b>Read Model / Cache</b><br/>[Redis 7]<br/>read-модель каталогу,<br/>ключі ідемпотентності")]
-      minio[("<b>Object Storage</b><br/>[MinIO, S3 API]<br/>файли матеріалів")]
-
-    obs["<b>Observability</b><br/>[Container: Prometheus + Grafana]<br/>RED-метрики, consumer lag"]
+  subgraph msIdentity["Мікросервіс Identity"]
+    identity["<b>Identity Service</b><br/>[Container: NestJS]<br/>JWT RS256, JWKS, RBAC"]
+    identityDb[("<b>identity_db</b><br/>[PostgreSQL 16]")]
   end
 
-  user -- "1. SPA та API<br/>[HTTPS / REST, JSON, TLS 1.3]" --> gw
-  gw -- "2. Статичні файли<br/>[HTTP]" --> spa
-  gw -- "/api/auth/*<br/>[HTTP/1.1 / REST]" --> identity
-  gw -- "/api/courses/*<br/>[HTTP/1.1 / REST]" --> course
-  gw -- "/api/catalog/*<br/>[HTTP/1.1 / REST]" --> query
-  gw -- "/api/orders/*, /api/webhooks/psp<br/>[HTTP/1.1 / REST]" --> order
-  gw -- "/api/access/*<br/>[HTTP/1.1 / REST]" --> access
-  psp -- "Вебхук оплати<br/>[HTTPS POST, HMAC-SHA256]" --> gw
-  order -- "Checkout-сесія<br/>[HTTPS / REST, JSON]" --> psp
+  subgraph msCourse["Мікросервіс Course · Command"]
+    course["<b>Course Service</b><br/>[Container: NestJS]<br/>зміна курсів + Outbox"]
+    courseDb[("<b>course_db</b><br/>[PostgreSQL 16]")]
+  end
 
-  course & order -- "Публікація подій (Outbox Relay)<br/>[Kafka protocol / TCP 9092]" --> kafka
-  kafka -- "Споживання подій<br/>[Kafka protocol / TCP 9092]" --> query & order & access
+  subgraph msCatalog["Мікросервіс Catalog · Query"]
+    query["<b>Catalog Query Service</b><br/>[Container: NestJS]<br/>пошук, проєкція подій"]
+    readDb[("<b>catalog_read_model</b><br/>[Redis 7]")]
+  end
 
-  identity & course & order & access -- "[SQL / TCP 5432]" --> pg
-  query & access -- "[RESP / TCP 6379]" --> redis
-  course & access -- "Upload / presign<br/>[S3 API / HTTP 9000]" --> minio
-  user -. "Завантаження матеріалу<br/>[HTTPS GET, presigned URL]" .-> minio
-  obs -. "Scrape /metrics усіх сервісів<br/>[HTTP / Prometheus exposition]" .-> order
+  subgraph msOrder["Мікросервіс Order · Command"]
+    order["<b>Order Service</b><br/>[Container: NestJS]<br/>замовлення, вебхук + Outbox"]
+    orderDb[("<b>order_db</b><br/>[PostgreSQL 16]")]
+  end
 
+  subgraph msAccess["Мікросервіс Access"]
+    access["<b>Access Service</b><br/>[Container: NestJS]<br/>Idempotent Consumer"]
+    accessDb[("<b>access_db</b><br/>[PostgreSQL 16]")]
+  end
+
+  kafka[["<b>Event Bus</b> [Container: Apache Kafka, KRaft]<br/>топіки course.events · order.events · *.dlq"]]
+  minio[("<b>Object Storage</b><br/>[MinIO, S3 API]")]
+  obs["<b>Observability</b><br/>[Prometheus + Grafana]"]
+
+  user -- "HTTPS / REST, JSON · TLS 1.3" --> gw
+  psp -- "Вебхук: HTTPS POST, HMAC-SHA256" --> gw
+  gw -- "HTTP: статика" --> spa
+  gw -- "/api/auth/* · REST" --> identity
+  gw -- "/api/courses/* · REST" --> course
+  gw -- "/api/catalog/* · REST" --> query
+  gw -- "/api/orders/*, /api/webhooks/psp · REST" --> order
+  gw -- "/api/access/* · REST" --> access
+  order -- "Checkout: HTTPS / REST" --> psp
+
+  identity -- "SQL / TCP 5432" --> identityDb
+  course -- "SQL / TCP 5432" --> courseDb
+  query -- "RESP / TCP 6379" --> readDb
+  order -- "SQL / TCP 5432" --> orderDb
+  access -- "SQL / TCP 5432" --> accessDb
+
+  course -- "pub CourseUpserted" --> kafka
+  query -- "sub course.events" --> kafka
+  order -- "pub OrderCreated, PaymentConfirmed<br/>sub course.events" --> kafka
+  access -- "sub order.events" --> kafka
+  course -- "upload · S3 API" --> minio
+  access -- "presigned URL · S3 API" --> minio
+  obs -. "scrape /metrics усіх сервісів · HTTP" .-> gw
+
+  classDef person fill:#08427b,stroke:#052e56,color:#fff
+  classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
+  classDef svc fill:#438dd5,stroke:#2e6295,color:#fff
+  classDef edge fill:#1168bd,stroke:#0b4884,color:#fff
+  classDef db fill:#2e6295,stroke:#1d3f61,color:#fff
+  classDef bus fill:#f6c26b,stroke:#b07d1e,color:#000
+  classDef infra fill:#85bbf0,stroke:#5d82a8,color:#000
   class user person
   class psp ext
-  class gw,spa,identity,course,query,order,access container
-  class kafka,pg,redis,minio db
-  class obs infra
-  classDef person fill:#08427b,stroke:#052e56,color:#fff
-  classDef system fill:#1168bd,stroke:#0b4884,color:#fff
-  classDef ext fill:#999999,stroke:#6b6b6b,color:#fff
-  classDef container fill:#438dd5,stroke:#2e6295,color:#fff
-  classDef db fill:#438dd5,stroke:#2e6295,color:#fff
-  classDef infra fill:#85bbf0,stroke:#5d82a8,color:#000
+  class gw,spa edge
+  class identity,course,order,query,access svc
+  class identityDb,courseDb,orderDb,accessDb,readDb db
+  class kafka bus
+  class minio,obs infra
+  style msCourse fill:#eaf3fb,stroke:#2e6295
+  style msOrder fill:#eaf3fb,stroke:#2e6295
+  style msCatalog fill:#eefaee,stroke:#4f8a4b
+  style msIdentity fill:#f5f5f5,stroke:#8c8c8c
+  style msAccess fill:#f5f5f5,stroke:#8c8c8c
 ```
 
 #### Опис контейнерів
@@ -136,10 +169,10 @@ flowchart TB
 | Course Service | NestJS (Command side) | Зміна курсів авторами, завантаження файлів у MinIO, запис `CourseUpserted` в Outbox. | [SRS-FUN-07](./srs.md#srs-fun-07), [SRS-FUN-08](./srs.md#srs-fun-08), [SRS-FUN-09](./srs.md#srs-fun-09) |
 | Catalog Query Service | NestJS (Query side) | Проєкція `course.events` у read-модель Redis; пошук і фільтрація без звернення до PostgreSQL. | [SRS-FUN-10](./srs.md#srs-fun-10), [SRS-FUN-11](./srs.md#srs-fun-11), [SRS-FUN-12](./srs.md#srs-fun-12), [SRS-NFR-PERF-02](./srs.md#srs-nfr-perf-02) |
 | Order Service | NestJS (Command side) | Життєвий цикл замовлення, інтеграція з PSP, Transactional Outbox, Outbox Relay. Деталізація — [C4 Level 3](#diagram-level3). | [SRS-FUN-13](./srs.md#srs-fun-13)…[SRS-FUN-19](./srs.md#srs-fun-19), [SRS-NFR-PERF-03](./srs.md#srs-nfr-perf-03) |
-| Access Service | NestJS | Idempotent Consumer `PaymentConfirmed`, Access Grant, presigned URL. | [SRS-FUN-21](./srs.md#srs-fun-21)…[SRS-FUN-24](./srs.md#srs-fun-24), [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) |
+| Access Service | NestJS | Idempotent Consumer `PaymentConfirmed` (таблиця `processed_events` з `UNIQUE(event_id)` в `access_db`), Access Grant, presigned URL. | [SRS-FUN-21](./srs.md#srs-fun-21)…[SRS-FUN-24](./srs.md#srs-fun-24), [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) |
 | Event Bus | Apache Kafka 4.x (KRaft) | Топіки `course.events`, `order.events`, `*.dlq`; 3 партиції, ключ `aggregateId`. Рішення — [ADR-001](./adr/0001-choice-of-technology.md). | [SRS-FUN-19](./srs.md#srs-fun-19), [SRS-FUN-20](./srs.md#srs-fun-20), [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01), [SRS-NFR-SCAL-02](./srs.md#srs-nfr-scal-02) |
-| Write DB | PostgreSQL 16 | Окрема схема та окремий користувач БД для кожного сервісу (database-per-service на рівні схем). | [SRS-NFR-REL-05](./srs.md#srs-nfr-rel-05) |
-| Read Model / Cache | Redis 7 | Read-модель каталогу (Hash + Sorted Set для фільтрів), ключі ідемпотентності з TTL 7 діб. | [SRS-FUN-10](./srs.md#srs-fun-10), [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) |
+| identity_db, course_db, order_db, access_db | PostgreSQL 16 | Окрема база даних кожного мікросервісу (database-per-service); кожен сервіс має власні облікові дані й міграції. | [SRS-NFR-REL-05](./srs.md#srs-nfr-rel-05) |
+| catalog_read_model | Redis 7 | Read-модель каталогу (Hash + Sorted Set для фільтрів); належить лише Catalog Query Service. | [SRS-FUN-10](./srs.md#srs-fun-10) |
 | Object Storage | MinIO (S3 API) | Приватний bucket з файлами матеріалів; доступ лише за presigned URL. | [SRS-FUN-08](./srs.md#srs-fun-08), [SRS-FUN-23](./srs.md#srs-fun-23) |
 | Observability | Prometheus, Grafana | Збір метрик `/metrics` усіх сервісів і Kafka (consumer lag), дашборди для адміністратора. | [SRS-NFR-OBS-01](./srs.md#srs-nfr-obs-01), [SRS-NFR-PERF-04](./srs.md#srs-nfr-perf-04) |
 
@@ -151,14 +184,14 @@ flowchart TB
 | API Gateway → сервіси | HTTP/1.1 / 3000, REST, JSON | Внутрішня мережа Docker; заголовок `X-Correlation-Id`. |
 | PSP → API Gateway | HTTPS POST / 443 | Тіло вебхука передається в Order Service без змін для перевірки HMAC. |
 | Order Service → PSP | HTTPS / 443, REST, JSON | Timeout 3 с, 2 повтори, ключ ідемпотентності = `orderId`. |
-| Сервіси → PostgreSQL | SQL / TCP 5432 (TypeORM, пул з'єднань) | — |
+| Кожен сервіс → власна БД | SQL / TCP 5432 (TypeORM, пул з'єднань) | Сервіс підключається лише до своєї бази. |
 | Course, Order → Kafka | Kafka protocol / TCP 9092 | Лише через Outbox Relay; `acks=all`, idempotent producer. |
 | Kafka → Catalog Query, Order, Access | Kafka protocol / TCP 9092 | Consumer groups `catalog-query`, `order-price-snapshot`, `access`. |
-| Catalog Query, Access → Redis | RESP / TCP 6379 | — |
+| Catalog Query → Redis | RESP / TCP 6379 | — |
 | Course, Access → MinIO | S3 API / HTTP 9000 | Upload (Course), генерація presigned URL (Access). |
-| Браузер → MinIO | HTTPS GET, presigned URL | Строк дії 15 хв ([SRS-FUN-23](./srs.md#srs-fun-23)). |
+| Браузер → MinIO | HTTPS GET, presigned URL (на діаграмі не показано) | Строк дії 15 хв ([SRS-FUN-23](./srs.md#srs-fun-23)). |
 | Сервіси → Identity Service | HTTP / JWKS (`/.well-known/jwks.json`) | Кешування публічного ключа на 10 хв; на діаграмі не показано для читабельності. |
-| Prometheus → сервіси | HTTP / Prometheus exposition format | Scrape кожні 15 с; на діаграмі показано один зв'язок. |
+| Prometheus → Gateway і всі сервіси | HTTP / Prometheus exposition format | Scrape кожні 15 с; на діаграмі показано один зв'язок. |
 
 ---
 
@@ -166,14 +199,14 @@ flowchart TB
 
 ## 2.2. Компонентне моделювання критичного сервісу системи
 
-**Обраний сервіс:** Order Service (NestJS, TypeScript). Обґрунтування вибору: сервіс одночасно виконує фінансову транзакцію, інтегрується із зовнішнім PSP, приймає вебхуки з неперевіреного периметра та є джерелом подій `OrderCreated` і `PaymentConfirmed`, від яких залежить видача доступу. Відмова або дефект цього сервісу безпосередньо порушує [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01) та [SRS-NFR-PERF-03](./srs.md#srs-nfr-perf-03).
+**Обраний сервіс:** мікросервіс Order Service (NestJS, TypeScript) із власною БД `order_db`. Обґрунтування вибору: сервіс одночасно виконує фінансову транзакцію, інтегрується із зовнішнім PSP, приймає вебхуки з неперевіреного периметра та є джерелом подій `OrderCreated` і `PaymentConfirmed`, від яких залежить видача доступу. Відмова або дефект цього сервісу безпосередньо порушує [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01) та [SRS-NFR-PERF-03](./srs.md#srs-nfr-perf-03).
 
 ```mermaid
 flowchart TB
   gw["<b>API Gateway</b><br/>[Container: Nginx]"]
   kafkaIn[["<b>Event Bus</b><br/>[Apache Kafka]<br/>topic course.events"]]
 
-  subgraph os["Order Service [Container: NestJS, TypeScript]"]
+  subgraph os["Мікросервіс Order Service [Container: NestJS, TypeScript] · окремий Docker-контейнер"]
     jwt["<b>JwtAuthGuard + RolesGuard</b><br/>[Guard]<br/>перевірка RS256, RBAC: STUDENT"]
     sig["<b>PspSignatureGuard</b><br/>[Guard]<br/>HMAC-SHA256, timestamp ≤ 5 хв"]
     obsi["<b>CorrelationId & Metrics Interceptor</b><br/>[Interceptor]<br/>X-Correlation-Id, histogram"]
@@ -198,10 +231,10 @@ flowchart TB
     producer["<b>KafkaProducerAdapter</b><br/>[Outbound Adapter: kafkajs]<br/>acks=all, idempotent=true"]
   end
 
-  pg[("<b>Write DB</b><br/>[PostgreSQL 16, схема orders]")]
+  pg[("<b>order_db</b><br/>[PostgreSQL 16]<br/>власна БД мікросервісу")]
   psp["<b>PSP</b><br/>[External System]"]
   kafkaOut[["<b>Event Bus</b><br/>[Apache Kafka]<br/>topic order.events"]]
-  identity["<b>Identity Service</b><br/>[JWKS endpoint]"]
+  identity["<b>Identity Service</b><br/>[інший мікросервіс, JWKS endpoint]"]
 
   gw -- "POST /orders<br/>[REST / HTTP/1.1]" --> jwt
   gw -- "POST /webhooks/psp<br/>[REST / HTTP/1.1]" --> sig
@@ -298,7 +331,7 @@ flowchart TB
 | [SRS-FUN-17](./srs.md#srs-fun-17) | Order Service | PaymentWebhookController, PspSignatureGuard, ConfirmPaymentHandler | — |
 | [SRS-FUN-18](./srs.md#srs-fun-18) | Order Service | ExpireOrdersJob | — |
 | [SRS-FUN-19](./srs.md#srs-fun-19) | Order Service, Kafka | OutboxRelay, KafkaProducerAdapter | [ADR-001](./adr/0001-choice-of-technology.md) |
-| [SRS-FUN-22](./srs.md#srs-fun-22) | Access Service, Redis, PostgreSQL | — | [ADR-001](./adr/0001-choice-of-technology.md) |
+| [SRS-FUN-22](./srs.md#srs-fun-22) | Access Service, access_db | — | [ADR-001](./adr/0001-choice-of-technology.md) |
 | [SRS-NFR-SEC-04](./srs.md#srs-nfr-sec-04) | API Gateway | — | — |
 | [SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05) | Order Service | PspSignatureGuard | — |
 | [SRS-NFR-SEC-06](./srs.md#srs-nfr-sec-06) | Усі бекенд-сервіси | ValidationPipe | — |

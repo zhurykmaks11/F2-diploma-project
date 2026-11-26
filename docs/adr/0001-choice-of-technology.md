@@ -64,7 +64,7 @@
 
 - Топіки `course.events`, `order.events` — 3 партиції, ключ `aggregateId`; `course.events` — `cleanup.policy=compact` (зберігається останній стан кожного курсу для replay).
 - Producer: `acks=all`, `enable.idempotence=true`; публікація лише через Transactional Outbox ([SRS-FUN-15](../srs.md#srs-fun-15)).
-- Consumer: ручний commit offset після успішної обробки; ідемпотентність — ключ `eventId` у Redis + `UNIQUE(event_id)` у PostgreSQL ([SRS-NFR-REL-02](../srs.md#srs-nfr-rel-02)); DLQ-топіки `<topic>.dlq`.
+- Consumer: ручний commit offset після успішної обробки; ідемпотентність — таблиця `processed_events` з `UNIQUE(event_id)` у власній БД консюмера ([SRS-NFR-REL-02](../srs.md#srs-nfr-rel-02)); DLQ-топіки `<topic>.dlq`.
 
 ## Consequences (Наслідки)
 
