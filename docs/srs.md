@@ -104,7 +104,8 @@
 | <a id="srs-fun-14"></a>SRS-FUN-14 | Система повинна відхиляти створення замовлення з кодом HTTP 409, якщо користувач уже має доступ до курсу або активне замовлення `PENDING` на цей курс. | Must |
 | <a id="srs-fun-15"></a>SRS-FUN-15 | Система повинна записувати подію `OrderCreated` у таблицю Outbox у межах тієї самої транзакції PostgreSQL, що й замовлення (Transactional Outbox). | Must |
 | <a id="srs-fun-16"></a>SRS-FUN-16 | Система повинна створювати checkout-сесію у PSP і повертати клієнту URL переадресації на сторінку оплати. | Must |
-| <a id="srs-fun-17"></a>SRS-FUN-17 | Система повинна переводити замовлення у статус `PAID` і записувати подію `PaymentConfirmed` в Outbox після отримання вебхука з дійсним підписом. | Must |
+| <a id="srs-fun-17"></a>SRS-FUN-17 | Система повинна переводити замовлення зі статусу `PENDING`, `EXPIRED` або `PAYMENT_FAILED` у статус `PAID` і записувати подію `PaymentConfirmed` в Outbox після отримання вебхука `payment.succeeded` з дійсним підписом і сумою, що збігається із сумою замовлення. | Must |
+| <a id="srs-fun-27"></a>SRS-FUN-27 | Система повинна переводити замовлення зі статусу `PENDING` у статус `PAYMENT_FAILED` після отримання вебхука `payment.failed` з дійсним підписом. | Should |
 | <a id="srs-fun-18"></a>SRS-FUN-18 | Система повинна переводити замовлення у статус `EXPIRED`, якщо підтвердження оплати не надійшло протягом 30 хвилин. | Should |
 
 ### 3.4. Асинхронний конвеєр подій (Kafka Pipeline)
@@ -200,7 +201,7 @@
 | SRS-FUN-04 | Test | Jest + Supertest, Postman/Newman | Матриця «роль × endpoint»: усі заборонені комбінації повертають 403 |
 | SRS-FUN-05, SRS-NFR-SEC-09 | Test, Inspection | Jest (integration, Testcontainers PostgreSQL); SQL-запит перевірки | Після видалення в БД відсутні e-mail та ім'я; записи замовлень збережено |
 | SRS-FUN-07…12 | Test | Jest + Supertest; Testcontainers (Kafka, Redis) | Зміна курсу відображається у `GET /catalog` після обробки події |
-| SRS-FUN-13…18 | Test | Jest (unit domain), Supertest (e2e), mock-сервер PSP (WireMock) | Переходи станів `PENDING → PAID / EXPIRED` відповідають діаграмі станів |
+| SRS-FUN-13…18, SRS-FUN-27 | Test | Jest (unit domain), Supertest (e2e), mock-сервер PSP (WireMock) | Переходи станів `PENDING → PAID / EXPIRED / PAYMENT_FAILED` відповідають алгоритму А3 (Розділ 2.6) |
 | SRS-FUN-15, SRS-NFR-REL-01 | Test (fault injection) | Testcontainers; `docker stop kafka` на 5 хв під час потоку замовлень | Кількість подій у Kafka після відновлення = кількість замовлень |
 | SRS-FUN-20 | Test | Jest + Testcontainers (Kafka) | Після 5 невдалих спроб подія з'являється в `<topic>.dlq` |
 | SRS-FUN-22, SRS-NFR-REL-02 | Test | Скрипт повторної публікації 1000 подій з однаковим `eventId` | Кількість Access Grant = 1 |
@@ -228,7 +229,7 @@
 | SRS-FUN-01…06 | Identity Service, PostgreSQL | — |
 | SRS-FUN-07…09 | Course Service, PostgreSQL, MinIO, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
 | SRS-FUN-10…12 | Catalog Query Service, Redis, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) (replay для перебудови read-моделі) |
-| SRS-FUN-13…18 | Order Service, PostgreSQL, PSP | — |
+| SRS-FUN-13…18, SRS-FUN-27 | Order Service, order_db, PSP | — |
 | SRS-FUN-19…20 | Order Service (Outbox Relay), Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
 | SRS-FUN-21…24 | Access Service, access_db, MinIO | — |
 | SRS-FUN-25…26 | Web SPA (Admin), Order Service, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
