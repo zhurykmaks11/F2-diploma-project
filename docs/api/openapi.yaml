@@ -1,0 +1,491 @@
+openapi: 3.0.3
+info:
+  title: Digital Courses Platform — Public API
+  version: 1.0.0
+  description: |
+    Контракт зовнішнього REST API розподіленої платформи електронної комерції цифрових курсів.
+    Усі запити проходять через API Gateway (Nginx), який маршрутизує їх до мікросервісів:
+
+    | Префікс шляху | Мікросервіс |
+    | --- | --- |
+    | `/catalog/*` | Catalog Query Service (Query side) |
+    | `/orders/*` | Order Service (Command side) |
+    | `/webhooks/psp` | Order Service (вебхук платіжного провайдера) |
+    | `/access/*` | Access Service |
+
+    Трасування на вимоги: [SRS](../srs.md). Архітектура: [Розділ 2](../2_design.md).
+
+    Формат помилок — RFC 9457 (`application/problem+json`). Грошові суми передаються
+    цілими числами в мінімальних одиницях валюти (`amountMinor`, копійки), дати — у форматі
+    ISO 8601 UTC (`date-time`), ідентифікатори — UUID.
+  contact:
+    name: Журик М. І.
+servers:
+  - url: https://localhost/api/v1
+    description: Локальне середовище (Docker Compose, API Gateway)
+tags:
+  - name: Catalog
+    description: Пошук і перегляд курсів (Catalog Query Service)
+  - name: Orders
+    description: Оформлення та перегляд замовлень (Order Service)
+  - name: Webhooks
+    description: Вхідні вебхуки платіжного провайдера (Order Service)
+  - name: Access
+    description: Доступ до матеріалів курсів (Access Service)
+
+paths:
+  /catalog/courses:
+    get:
+      tags: [Catalog]
+      operationId: listCourses
+      summary: Отримати сторінку каталогу курсів з фільтрами
+      description: Реалізує SRS-FUN-11. Дані читаються з read-моделі Redis без звернення до PostgreSQL.
+      security: []
+      parameters:
+        - name: category
+          in: query
+          schema: { type: string, pattern: '^[a-z0-9-]{1,50}$' }
+        - name: tag
+          in: query
+          schema: { type: string, pattern: '^[a-z0-9-]{1,50}$' }
+        - name: authorId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: priceMin
+          in: query
+          description: Мінімальна ціна в мінімальних одиницях валюти
+          schema: { type: integer, format: int32, minimum: 0 }
+        - name: priceMax
+          in: query
+          schema: { type: integer, format: int32, minimum: 0 }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Сторінка каталогу
+          headers:
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CoursePage' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /catalog/courses/{courseId}:
+    get:
+      tags: [Catalog]
+      operationId: getCourse
+      summary: Отримати картку курсу
+      description: Реалізує SRS-FUN-12.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CourseId'
+      responses:
+        '200':
+          description: Картка курсу
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CourseDetails' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /orders:
+    post:
+      tags: [Orders]
+      operationId: createOrder
+      summary: Створити замовлення та checkout-сесію PSP
+      description: |
+        Реалізує SRS-FUN-13…16. Замовлення створюється у статусі `PENDING`; ціна фіксується з
+        локального знімка курсу (`course_snapshot`). Подія `OrderCreated` записується в Outbox
+        у тій самій транзакції. Повторний запит з тим самим `Idempotency-Key` повертає
+        вже створене замовлення.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrderRequest' }
+      responses:
+        '201':
+          description: Замовлення створено
+          headers:
+            Location:
+              description: URL створеного замовлення
+              schema: { type: string, example: /api/v1/orders/0192f3a4-7b8c-7d9e-8f01-23456789abcd }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreateOrderResponse' }
+        '200':
+          description: Повторний запит з тим самим Idempotency-Key; повернуто наявне замовлення
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreateOrderResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Користувач уже має доступ до курсу або активне замовлення PENDING (SRS-FUN-14)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '502':
+          description: PSP не відповів за 3 с після 2 повторів; замовлення збережено у статусі PENDING
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /orders/{orderId}:
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Отримати замовлення поточного користувача
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Замовлення
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /webhooks/psp:
+    post:
+      tags: [Webhooks]
+      operationId: receivePspWebhook
+      summary: Прийняти подію про результат оплати від PSP
+      description: |
+        Реалізує SRS-FUN-17, SRS-FUN-27, SRS-NFR-SEC-05. Підпис перевіряється як
+        `HMAC-SHA256(secret, timestamp + "." + rawBody)`. Обробка ідемпотентна за `eventId`:
+        повторна доставка повертає 204 без змін стану. Алгоритм — Розділ 2.6, алгоритм А3.
+      security:
+        - pspSignature: []
+      parameters:
+        - name: X-PSP-Timestamp
+          in: header
+          required: true
+          description: Unix-час відправлення в секундах; відхилення понад 300 с — 401
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PspWebhookEvent' }
+      responses:
+        '204':
+          description: Подію прийнято (у тому числі повторна доставка)
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Замовлення з указаним sessionId не знайдено
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /access/courses:
+    get:
+      tags: [Access]
+      operationId: listMyCourses
+      summary: Перелік курсів, до яких користувач має доступ
+      description: Реалізує SRS-FUN-24.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Сторінка доступів
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccessGrantPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /access/courses/{courseId}/assets/{assetId}/download-url:
+    post:
+      tags: [Access]
+      operationId: createDownloadUrl
+      summary: Згенерувати presigned URL для файлу матеріалу
+      description: |
+        Реалізує SRS-FUN-23. URL дійсний 15 хв. Метод POST, оскільки кожен виклик створює
+        новий ресурс (підписане посилання) і не є кешованим.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CourseId'
+        - name: assetId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Посилання створено
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DownloadUrl' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Відсутній активний Access Grant на курс
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token JWT (RS256, TTL 15 хв), виданий Identity Service. Публічний ключ — `/.well-known/jwks.json`.
+    pspSignature:
+      type: apiKey
+      in: header
+      name: X-PSP-Signature
+      description: Hex-рядок HMAC-SHA256 підпису тіла запиту спільним секретом PSP.
+
+  parameters:
+    CourseId:
+      name: courseId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      description: Непрозорий курсор наступної сторінки з попередньої відповіді
+      schema: { type: string, maxLength: 200 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID, згенерований клієнтом для захисту від повторного створення замовлення
+      schema: { type: string, format: uuid }
+
+  headers:
+    RateLimitRemaining:
+      description: Кількість запитів, що залишилися у поточному вікні
+      schema: { type: integer, minimum: 0 }
+    RetryAfter:
+      description: Кількість секунд до повторної спроби
+      schema: { type: integer, minimum: 1 }
+
+  schemas:
+    Money:
+      type: object
+      required: [amountMinor, currency]
+      properties:
+        amountMinor:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Сума в мінімальних одиницях валюти (копійки)
+          example: 149900
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: Код валюти ISO 4217
+          example: UAH
+
+    CourseSummary:
+      type: object
+      required: [id, title, authorId, category, tags, price, publishedAt]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        authorId: { type: string, format: uuid }
+        category: { type: string, maxLength: 50 }
+        tags:
+          type: array
+          maxItems: 20
+          items: { type: string, maxLength: 50 }
+        price: { $ref: '#/components/schemas/Money' }
+        publishedAt: { type: string, format: date-time }
+
+    CourseDetails:
+      allOf:
+        - $ref: '#/components/schemas/CourseSummary'
+        - type: object
+          required: [description, lessons]
+          properties:
+            description: { type: string, maxLength: 10000 }
+            lessons:
+              type: array
+              items:
+                type: object
+                required: [id, position, title]
+                properties:
+                  id: { type: string, format: uuid }
+                  position: { type: integer, minimum: 1, maximum: 1000 }
+                  title: { type: string, maxLength: 200 }
+
+    CoursePage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/CourseSummary' }
+        nextCursor:
+          type: string
+          nullable: true
+          description: null, якщо сторінка остання
+
+    CreateOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [courseId]
+      properties:
+        courseId: { type: string, format: uuid }
+
+    OrderStatus:
+      type: string
+      enum: [PENDING, PAID, EXPIRED, PAYMENT_FAILED]
+
+    Order:
+      type: object
+      required: [id, courseId, status, price, createdAt, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        courseId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        price: { $ref: '#/components/schemas/Money' }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        paidAt: { type: string, format: date-time, nullable: true }
+
+    CreateOrderResponse:
+      allOf:
+        - $ref: '#/components/schemas/Order'
+        - type: object
+          required: [checkoutUrl]
+          properties:
+            checkoutUrl:
+              type: string
+              format: uri
+              description: URL hosted checkout-сторінки PSP
+
+    PspWebhookEvent:
+      type: object
+      required: [eventId, type, sessionId, amount, occurredAt]
+      properties:
+        eventId: { type: string, minLength: 1, maxLength: 255 }
+        type:
+          type: string
+          enum: [payment.succeeded, payment.failed]
+        sessionId: { type: string, minLength: 1, maxLength: 255 }
+        paymentId: { type: string, maxLength: 255 }
+        amount: { $ref: '#/components/schemas/Money' }
+        occurredAt: { type: string, format: date-time }
+
+    AccessGrant:
+      type: object
+      required: [courseId, status, grantedAt]
+      properties:
+        courseId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [ACTIVE, REVOKED]
+        grantedAt: { type: string, format: date-time }
+
+    AccessGrantPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/AccessGrant' }
+        nextCursor: { type: string, nullable: true }
+
+    DownloadUrl:
+      type: object
+      required: [url, expiresAt]
+      properties:
+        url: { type: string, format: uri }
+        expiresAt: { type: string, format: date-time }
+
+    Problem:
+      type: object
+      description: RFC 9457 Problem Details
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri-reference, example: 'https://errors.courses.local/order-already-exists' }
+        title: { type: string, example: Conflict }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }
+        instance: { type: string }
+        correlationId: { type: string, description: Значення заголовка X-Correlation-Id }
+        errors:
+          type: array
+          description: Помилки валідації полів (для 400)
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string, example: courseId }
+              message: { type: string, example: must be a UUID }
+
+  responses:
+    ValidationError:
+      description: Некоректні параметри або тіло запиту (SRS-NFR-SEC-06)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Відсутній, недійсний або прострочений JWT чи підпис вебхука
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Роль або власник ресурсу не відповідає вимогам доступу (SRS-FUN-04)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Ресурс не знайдено
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Перевищено ліміт запитів на API Gateway (SRS-NFR-SEC-04)
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    InternalError:
+      description: Внутрішня помилка сервісу; деталі не розкриваються
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }

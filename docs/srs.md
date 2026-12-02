@@ -43,7 +43,7 @@
 
 Система реалізує повний цикл продажу цифрових курсів: реєстрацію та автентифікацію користувачів, публікацію курсів авторами, пошук у каталозі, оформлення замовлення, приймання підтвердження оплати від зовнішнього платіжного провайдера та автоматичну видачу доступу до навчальних матеріалів.
 
-Внутрішній периметр системи охоплює клієнтський SPA-застосунок, API Gateway, бекенд-мікросервіси (Identity, Course, Catalog Query, Order, Access), брокер подій Apache Kafka, сховища PostgreSQL, Redis та об'єктне сховище MinIO, а також контур спостережуваності (Prometheus, Grafana).
+Система має мікросервісну архітектуру. Внутрішній периметр охоплює клієнтський SPA-застосунок, API Gateway, п'ять незалежно розгортуваних бекенд-мікросервісів (Identity, Course, Catalog Query, Order, Access), кожен із власною базою даних (PostgreSQL або Redis), брокер подій Apache Kafka, об'єктне сховище MinIO та контур спостережуваності (Prometheus, Grafana). Мікросервіси взаємодіють лише через REST (через API Gateway) та доменні події Kafka.
 
 Поза периметром системи перебувають: платіжний провайдер (PSP) та браузер кінцевого користувача.
 
@@ -104,7 +104,8 @@
 | <a id="srs-fun-14"></a>SRS-FUN-14 | Система повинна відхиляти створення замовлення з кодом HTTP 409, якщо користувач уже має доступ до курсу або активне замовлення `PENDING` на цей курс. | Must |
 | <a id="srs-fun-15"></a>SRS-FUN-15 | Система повинна записувати подію `OrderCreated` у таблицю Outbox у межах тієї самої транзакції PostgreSQL, що й замовлення (Transactional Outbox). | Must |
 | <a id="srs-fun-16"></a>SRS-FUN-16 | Система повинна створювати checkout-сесію у PSP і повертати клієнту URL переадресації на сторінку оплати. | Must |
-| <a id="srs-fun-17"></a>SRS-FUN-17 | Система повинна переводити замовлення у статус `PAID` і записувати подію `PaymentConfirmed` в Outbox після отримання вебхука з дійсним підписом. | Must |
+| <a id="srs-fun-17"></a>SRS-FUN-17 | Система повинна переводити замовлення зі статусу `PENDING`, `EXPIRED` або `PAYMENT_FAILED` у статус `PAID` і записувати подію `PaymentConfirmed` в Outbox після отримання вебхука `payment.succeeded` з дійсним підписом і сумою, що збігається із сумою замовлення. | Must |
+| <a id="srs-fun-27"></a>SRS-FUN-27 | Система повинна переводити замовлення зі статусу `PENDING` у статус `PAYMENT_FAILED` після отримання вебхука `payment.failed` з дійсним підписом. | Should |
 | <a id="srs-fun-18"></a>SRS-FUN-18 | Система повинна переводити замовлення у статус `EXPIRED`, якщо підтвердження оплати не надійшло протягом 30 хвилин. | Should |
 
 ### 3.4. Асинхронний конвеєр подій (Kafka Pipeline)
@@ -148,7 +149,7 @@
 
 | ID | Вимога | Цільове значення |
 | :--- | :--- | :--- |
-| <a id="srs-nfr-scal-01"></a>SRS-NFR-SCAL-01 | Сервіси Catalog Query та Access повинні бути stateless і запускатися у кількох репліках без змін коду. | ≥ 2 репліки (`docker compose up --scale`) |
+| <a id="srs-nfr-scal-01"></a>SRS-NFR-SCAL-01 | Кожен мікросервіс повинен розгортатися та масштабуватися незалежно; сервіси Catalog Query та Access повинні бути stateless і запускатися у кількох репліках без змін коду. | ≥ 2 репліки (`docker compose up --scale`) |
 | <a id="srs-nfr-scal-02"></a>SRS-NFR-SCAL-02 | Топіки доменних подій повинні мати кількість партицій, достатню для паралельної обробки консюмерами. | ≥ 3 партиції на топік |
 
 ### 4.3. Надійність та відмовостійкість (REL)
@@ -156,10 +157,10 @@
 | ID | Вимога | Цільове значення |
 | :--- | :--- | :--- |
 | <a id="srs-nfr-rel-01"></a>SRS-NFR-REL-01 | Гарантія доставки доменних подій — At-Least-Once. Недоступність Kafka не повинна призводити до втрати подій. | 0 втрачених подій при простої брокера до 5 хв |
-| <a id="srs-nfr-rel-02"></a>SRS-NFR-REL-02 | Повторна доставка події не повинна створювати дублікатів бізнес-записів. Ідемпотентність забезпечується ключем у Redis (TTL 7 діб) та обмеженням `UNIQUE(event_id)` у PostgreSQL. | 0 дублікатів при 1000 повторних доставках |
+| <a id="srs-nfr-rel-02"></a>SRS-NFR-REL-02 | Повторна доставка події не повинна створювати дублікатів бізнес-записів. Ідемпотентність забезпечується таблицею `processed_events` з обмеженням `UNIQUE(event_id)` у власній БД консюмера. | 0 дублікатів при 1000 повторних доставках |
 | <a id="srs-nfr-rel-03"></a>SRS-NFR-REL-03 | Відмова Catalog Query Service не повинна блокувати прийом вебхуків та видачу доступу. | Ізоляція відмов між контурами Query та Command |
 | <a id="srs-nfr-rel-04"></a>SRS-NFR-REL-04 | Кожен контейнер повинен надавати кінцеві точки `/health/live` та `/health/ready` і мати політику перезапуску `restart: unless-stopped`. | 100 % сервісів |
-| <a id="srs-nfr-rel-05"></a>SRS-NFR-REL-05 | Резервне копіювання PostgreSQL (`pg_dump`) щодоби. | RPO ≤ 24 год; RTO ≤ 1 год |
+| <a id="srs-nfr-rel-05"></a>SRS-NFR-REL-05 | Резервне копіювання кожної БД PostgreSQL (`pg_dump`) щодоби. | RPO ≤ 24 год; RTO ≤ 1 год |
 
 ### 4.4. Безпека та комплаєнс (SEC)
 
@@ -200,7 +201,7 @@
 | SRS-FUN-04 | Test | Jest + Supertest, Postman/Newman | Матриця «роль × endpoint»: усі заборонені комбінації повертають 403 |
 | SRS-FUN-05, SRS-NFR-SEC-09 | Test, Inspection | Jest (integration, Testcontainers PostgreSQL); SQL-запит перевірки | Після видалення в БД відсутні e-mail та ім'я; записи замовлень збережено |
 | SRS-FUN-07…12 | Test | Jest + Supertest; Testcontainers (Kafka, Redis) | Зміна курсу відображається у `GET /catalog` після обробки події |
-| SRS-FUN-13…18 | Test | Jest (unit domain), Supertest (e2e), mock-сервер PSP (WireMock) | Переходи станів `PENDING → PAID / EXPIRED` відповідають діаграмі станів |
+| SRS-FUN-13…18, SRS-FUN-27 | Test | Jest (unit domain), Supertest (e2e), mock-сервер PSP (WireMock) | Переходи станів `PENDING → PAID / EXPIRED / PAYMENT_FAILED` відповідають алгоритму А3 (Розділ 2.6) |
 | SRS-FUN-15, SRS-NFR-REL-01 | Test (fault injection) | Testcontainers; `docker stop kafka` на 5 хв під час потоку замовлень | Кількість подій у Kafka після відновлення = кількість замовлень |
 | SRS-FUN-20 | Test | Jest + Testcontainers (Kafka) | Після 5 невдалих спроб подія з'являється в `<topic>.dlq` |
 | SRS-FUN-22, SRS-NFR-REL-02 | Test | Скрипт повторної публікації 1000 подій з однаковим `eventId` | Кількість Access Grant = 1 |
@@ -228,9 +229,9 @@
 | SRS-FUN-01…06 | Identity Service, PostgreSQL | — |
 | SRS-FUN-07…09 | Course Service, PostgreSQL, MinIO, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
 | SRS-FUN-10…12 | Catalog Query Service, Redis, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) (replay для перебудови read-моделі) |
-| SRS-FUN-13…18 | Order Service, PostgreSQL, PSP | — |
+| SRS-FUN-13…18, SRS-FUN-27 | Order Service, order_db, PSP | — |
 | SRS-FUN-19…20 | Order Service (Outbox Relay), Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
-| SRS-FUN-21…24 | Access Service, PostgreSQL, Redis, MinIO | — |
+| SRS-FUN-21…24 | Access Service, access_db, MinIO | — |
 | SRS-FUN-25…26 | Web SPA (Admin), Order Service, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
 | SRS-NFR-SEC-01, SEC-04 | API Gateway (Nginx) | — |
 | SRS-NFR-OBS-01 | Prometheus, Grafana | — |

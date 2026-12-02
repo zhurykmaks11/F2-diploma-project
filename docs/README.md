@@ -10,8 +10,9 @@
 | [`proposal.md.txt`](./proposal.md.txt) | Thesis Proposal (ЛР№1) | Done |
 | [`1_analysis.md.txt`](./1_analysis.md.txt) | Розділ 1: аналіз аналогів, модель As-Is / To-Be, Core Features, NFRs | Done |
 | [`srs.md`](./srs.md) | Специфікація вимог за ISO/IEC/IEEE 29148 (System Context, FR, NFR, Verification Criteria, Glossary) | Done |
-| [`2_design.md`](./2_design.md) | Розділ 2: C4 Model Levels 1–3 (Mermaid), трасування вимог | In Progress |
-| [`adr/`](./adr/) | Architecture Decision Records | In Progress |
+| [`2_design.md`](./2_design.md) | Розділ 2: C4 Model Levels 1–3, моделі даних (ERD), API-контракти, алгоритми критичних вузлів, інтеграційний аудит | Done |
+| [`api/openapi.yaml`](./api/openapi.yaml) | Специфікація REST API (OpenAPI 3.0.3) | Done |
+| [`adr/`](./adr/) | Architecture Decision Records | Done |
 | [`adr/0001-choice-of-technology.md`](./adr/0001-choice-of-technology.md) | ADR-001: Apache Kafka замість RabbitMQ | Approved |
 
 ## Календарний план виконання кваліфікаційної роботи
@@ -20,7 +21,7 @@
 | :--- | :--- | :--- | :--- |
 | 1 | Аналітичний огляд предметної області та аналіз аналогів за ДСТУ | Жовтень 2026 | Done |
 | 2 | Обґрунтування технологічного стеку та розробка ТЗ | Листопад 2026 | Done |
-| 3 | Архітектурне проєктування мікросервісів (UML, C4 Model) | Грудень 2026 | In Progress |
+| 3 | Архітектурне проєктування мікросервісів (UML, C4 Model) | Грудень 2026 | Done |
 | 4 | Алгоритмізація контурів CQRS та взаємодії з Kafka | Січень – Лютий 2027 | To Do |
 | 5 | Програмна реалізація бекенду та клієнтського інтерфейсу | Березень 2027 | To Do |
 | 6 | Інструментальний аудит коду, навантажувальне тестування | Квітень 2027 | To Do |
