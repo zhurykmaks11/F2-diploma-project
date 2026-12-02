@@ -8,6 +8,7 @@ info:
 
     | Префікс шляху | Мікросервіс |
     | --- | --- |
+    | `/auth/*` | Identity Service |
     | `/catalog/*` | Catalog Query Service (Query side) |
     | `/orders/*` | Order Service (Command side) |
     | `/webhooks/psp` | Order Service (вебхук платіжного провайдера) |
@@ -18,12 +19,19 @@ info:
     Формат помилок — RFC 9457 (`application/problem+json`). Грошові суми передаються
     цілими числами в мінімальних одиницях валюти (`amountMinor`, копійки), дати — у форматі
     ISO 8601 UTC (`date-time`), ідентифікатори — UUID.
+
+    Політики периметра (API Gateway): Rate Limiting — 20 req/s на IP, 5 req/хв на IP для
+    `/auth/login` і `/auth/register` (HTTP 429 з `Retry-After`); максимальний розмір тіла — 1 KB
+    (4 KB для `/auth/*`, 64 KB для вебхука), перевищення — HTTP 413. Карта маршрутів
+    API-REQ-01…10 (розширення `x-api-req`) — Розділ 2.5.4.
   contact:
     name: Журик М. І.
 servers:
   - url: https://localhost/api/v1
     description: Локальне середовище (Docker Compose, API Gateway)
 tags:
+  - name: Auth
+    description: Реєстрація, вхід і оновлення токенів (Identity Service)
   - name: Catalog
     description: Пошук і перегляд курсів (Catalog Query Service)
   - name: Orders
@@ -34,10 +42,99 @@ tags:
     description: Доступ до матеріалів курсів (Access Service)
 
 paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      x-api-req: API-REQ-01
+      summary: Зареєструвати обліковий запис студента
+      description: |
+        Реалізує SRS-FUN-01. Пароль хешується Argon2id (SRS-NFR-SEC-03).
+        Створений обліковий запис отримує роль `STUDENT`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Обліковий запис створено
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserProfile' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409':
+          description: Обліковий запис з таким e-mail уже існує
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      x-api-req: API-REQ-02
+      summary: Увійти та отримати пару токенів
+      description: |
+        Реалізує SRS-FUN-02. Access token повертається в тілі, refresh token —
+        у cookie `refresh_token` (`HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`).
+        Після 10 невдалих спроб за 15 хв обліковий запис блокується на 15 хв.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Успішний вхід
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/SetRefreshCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401':
+          description: Невірний e-mail або пароль, або обліковий запис тимчасово заблоковано (однакова відповідь)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshTokens
+      x-api-req: API-REQ-03
+      summary: Оновити пару токенів (ротація refresh token)
+      description: |
+        Реалізує SRS-FUN-03. Використаний refresh token анулюється; повторне використання
+        анульованого токена анулює всі refresh token користувача.
+      security:
+        - refreshCookie: []
+      responses:
+        '200':
+          description: Нова пара токенів
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/SetRefreshCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /catalog/courses:
     get:
       tags: [Catalog]
       operationId: listCourses
+      x-api-req: API-REQ-04
       summary: Отримати сторінку каталогу курсів з фільтрами
       description: Реалізує SRS-FUN-11. Дані читаються з read-моделі Redis без звернення до PostgreSQL.
       security: []
@@ -76,6 +173,7 @@ paths:
     get:
       tags: [Catalog]
       operationId: getCourse
+      x-api-req: API-REQ-05
       summary: Отримати картку курсу
       description: Реалізує SRS-FUN-12.
       security: []
@@ -96,6 +194,7 @@ paths:
     post:
       tags: [Orders]
       operationId: createOrder
+      x-api-req: API-REQ-06
       summary: Створити замовлення та checkout-сесію PSP
       description: |
         Реалізує SRS-FUN-13…16. Замовлення створюється у статусі `PENDING`; ціна фіксується з
@@ -135,6 +234,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
         '502':
@@ -147,6 +247,7 @@ paths:
     get:
       tags: [Orders]
       operationId: getOrder
+      x-api-req: API-REQ-07
       summary: Отримати замовлення поточного користувача
       security:
         - bearerAuth: []
@@ -161,18 +262,24 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
+        '404':
+          description: Замовлення не знайдено або належить іншому користувачу (захист від IDOR)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   /webhooks/psp:
     post:
       tags: [Webhooks]
       operationId: receivePspWebhook
+      x-api-req: API-REQ-08
       summary: Прийняти подію про результат оплати від PSP
       description: |
         Реалізує SRS-FUN-17, SRS-FUN-27, SRS-NFR-SEC-05. Підпис перевіряється як
         `HMAC-SHA256(secret, timestamp + "." + rawBody)`. Обробка ідемпотентна за `eventId`:
-        повторна доставка повертає 204 без змін стану. Алгоритм — Розділ 2.6, алгоритм А3.
+        повторна доставка повертає 204 без змін стану. Алгоритм — Розділ 2.3.3, алгоритм А3.
       security:
         - pspSignature: []
       parameters:
@@ -191,6 +298,13 @@ paths:
           description: Подію прийнято (у тому числі повторна доставка)
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Запит надійшов не з IP-адреси PSP (allowlist на API Gateway)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '404':
           description: Замовлення з указаним sessionId не знайдено
           content:
@@ -202,6 +316,7 @@ paths:
     get:
       tags: [Access]
       operationId: listMyCourses
+      x-api-req: API-REQ-09
       summary: Перелік курсів, до яких користувач має доступ
       description: Реалізує SRS-FUN-24.
       security:
@@ -215,13 +330,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AccessGrantPage' }
+        '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   /access/courses/{courseId}/assets/{assetId}/download-url:
     post:
       tags: [Access]
       operationId: createDownloadUrl
+      x-api-req: API-REQ-10
       summary: Згенерувати presigned URL для файлу матеріалу
       description: |
         Реалізує SRS-FUN-23. URL дійсний 15 хв. Метод POST, оскільки кожен виклик створює
@@ -258,6 +376,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Access token JWT (RS256, TTL 15 хв), виданий Identity Service. Публічний ключ — `/.well-known/jwks.json`.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token
+      description: Refresh token (256 біт), cookie `HttpOnly; Secure; SameSite=Strict`
     pspSignature:
       type: apiKey
       in: header
@@ -292,6 +415,9 @@ components:
       schema: { type: string, format: uuid }
 
   headers:
+    SetRefreshCookie:
+      description: '`refresh_token=<token>; HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth; Max-Age=604800`'
+      schema: { type: string }
     RateLimitRemaining:
       description: Кількість запитів, що залишилися у поточному вікні
       schema: { type: integer, minimum: 0 }
@@ -300,6 +426,45 @@ components:
       schema: { type: integer, minimum: 1 }
 
   schemas:
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password, displayName]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, format: password, minLength: 12, maxLength: 128 }
+        displayName: { type: string, minLength: 1, maxLength: 100 }
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, format: password, minLength: 1, maxLength: 128 }
+
+    UserProfile:
+      type: object
+      required: [id, email, displayName, role, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        displayName: { type: string }
+        role:
+          type: string
+          enum: [STUDENT, AUTHOR, ADMIN]
+        createdAt: { type: string, format: date-time }
+
+    TokenResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn]
+      properties:
+        accessToken: { type: string, description: JWT RS256 }
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn: { type: integer, description: Строк дії access token у секундах, example: 900 }
+
     Money:
       type: object
       required: [amountMinor, currency]
@@ -481,6 +646,11 @@ components:
       description: Перевищено ліміт запитів на API Gateway (SRS-NFR-SEC-04)
       headers:
         Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PayloadTooLarge:
+      description: Тіло запиту перевищує ліміт API Gateway (client_max_body_size)
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

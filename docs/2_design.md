@@ -7,24 +7,97 @@
 
 ## Зміст
 
-- [2.1. Контекстне та контейнерне моделювання системи (C4 Model)](#21-контекстне-та-контейнерне-моделювання-системи-c4-model)
-  - [2.1.1. C4 Level 1 — System Context Diagram](#211-c4-level-1--system-context-diagram)
-  - [2.1.2. C4 Level 2 — Container Diagram](#212-c4-level-2--container-diagram)
-- [2.2. Компонентне моделювання критичного сервісу системи](#22-компонентне-моделювання-критичного-сервісу-системи)
-- [2.3. Документування архітектурних рішень (Architecture Decision Records)](#23-документування-архітектурних-рішень-architecture-decision-records)
-- [2.4. Проєктування та моделювання баз даних](#24-проєктування-та-моделювання-баз-даних)
+- [2.1. Обґрунтування архітектурного стилю та патернів проєктування](#21-обґрунтування-архітектурного-стилю-та-патернів-проєктування)
+- [2.2. Контекстне та контейнерне моделювання системи (C4 Model)](#22-контекстне-та-контейнерне-моделювання-системи-c4-model)
+- [2.3. Компонентне моделювання та серверне ядро критичного сервісу](#23-компонентне-моделювання-та-серверне-ядро-критичного-сервісу)
+- [2.4. Безпека застосунку (AppSec)](#24-безпека-застосунку-appsec)
 - [2.5. Специфікація міжсервісних контрактів (API)](#25-специфікація-міжсервісних-контрактів-api)
-- [2.6. Моделювання логіки критичних вузлів](#26-моделювання-логіки-критичних-вузлів)
-- [2.7. Інтеграційний аудит та верифікація цілісності доменів](#27-інтеграційний-аудит-та-верифікація-цілісності-доменів)
-- [2.8. Матриця трасування «Вимога → Архітектурний елемент»](#28-матриця-трасування-вимога--архітектурний-елемент)
+- [2.6. Моделювання сценаріїв використання (Use Cases)](#26-моделювання-сценаріїв-використання-use-cases)
+- [2.7. Проєктування та моделювання баз даних](#27-проєктування-та-моделювання-баз-даних)
+- [2.8. Інтеграційний аудит, верифікація та трасування](#28-інтеграційний-аудит-верифікація-та-трасування)
+- [Висновки до розділу 2](#висновки-до-розділу-2)
 
 ---
 
-## 2.1. Контекстне та контейнерне моделювання системи (C4 Model)
+## 2.1. Обґрунтування архітектурного стилю та патернів проєктування
+
+### 2.1.1. Архітектурні драйвери
+
+Вибір стилю виконано не за популярністю технологій, а за нефункціональними вимогами [SRS](./srs.md), які найсильніше впливають на структуру системи:
+
+| Драйвер | Вимога SRS | Що вимагає від архітектури |
+| :--- | :--- | :--- |
+| Асиметричне навантаження | [SRS-NFR-PERF-01](./srs.md#srs-nfr-perf-01): 600 RPS, з них 80 % — читання каталогу | Читання і запис мають масштабуватися окремо; читання не повинно конкурувати з транзакціями оплати за ресурси PostgreSQL. |
+| Різні цілі затримки | [SRS-NFR-PERF-02](./srs.md#srs-nfr-perf-02) (p95 ≤ 120 мс) та [SRS-NFR-PERF-03](./srs.md#srs-nfr-perf-03) (p95 ≤ 250 мс) | Для читання потрібна денормалізована модель у пам'яті; для запису — транзакційна нормалізована модель. |
+| Гарантія доставки | [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01): 0 втрачених подій при простої брокера | Подія не може публікуватися «поза транзакцією»; потрібен проміжний надійний буфер. |
+| Ізоляція відмов | [SRS-NFR-REL-03](./srs.md#srs-nfr-rel-03): відмова каталогу не блокує оплату та видачу доступу | Між Command- і Query-контурами не повинно бути синхронних викликів. |
+| Незалежне масштабування | [SRS-NFR-SCAL-01](./srs.md#srs-nfr-scal-01) | Межі розгортання мають збігатися з межами навантаження. |
+| Обмежене середовище | [SRS-NFR-ENV-01](./srs.md#srs-nfr-env-01): один хост, 8 vCPU / 16 ГБ RAM, 1 брокер | Кількість компонентів і їхній сумарний обсяг пам'яті обмежені — драйвер, що стримує надмірну декомпозицію. |
+
+### 2.1.2. Порівняння альтернативних стилів
+
+Оцінка за шкалою 1–3 (3 — найкраще задовольняє драйвер).
+
+| Критерій | Модульний моноліт | Мікросервіси із синхронним REST | **Мікросервіси + EDA + CQRS** |
+| :--- | :---: | :---: | :---: |
+| Окреме масштабування читання і запису (PERF-01) | 1 | 2 | **3** |
+| Затримка читання p95 ≤ 120 мс (PERF-02) | 2 | 2 | **3** |
+| Ізоляція відмов Query ↔ Command (REL-03) | 1 | 1 | **3** |
+| Відсутність втрати подій (REL-01) | 2 | 1 | **3** |
+| Простота розгортання та налагодження (ENV-01) | **3** | 2 | 1 |
+| Узгодженість даних «одразу після запису» | **3** | 2 | 1 |
+| **Сума** | 12 | 10 | **14** |
+
+Модульний моноліт простіший в експлуатації, але одна база і один процес не дозволяють масштабувати каталог окремо від оплати, а збій пулу з'єднань під навантаженням читання зупиняє й прийом вебхуків. Мікросервіси, що взаємодіють лише синхронним REST, утворюють ланцюжки викликів `Order → Catalog → …`: збій одного сервісу каскадно поширюється на інші, а доступність ланцюжка дорівнює добутку доступностей ланок. Тому обрано **гібридний стиль**:
+
+1. **Мікросервісна декомпозиція за bounded contexts** — 5 сервісів (Identity, Course, Catalog Query, Order, Access) із власними БД (database-per-service). Межі сервісів збігаються з межами навантаження: каталог (80 % трафіку) масштабується окремо.
+2. **Event-Driven Architecture** — міжсервісна взаємодія лише асинхронна, через доменні події Apache Kafka ([ADR-001](./adr/0001-choice-of-technology.md)). Синхронних REST-викликів між мікросервісами немає; єдиний виняток — завантаження JWKS, результат якого кешується на 10 хв, тому недоступність Identity Service не зупиняє перевірку токенів.
+3. **CQRS на рівні контейнерів** — Command-сторона (Course Service, PostgreSQL) відокремлена від Query-сторони (Catalog Query Service, Redis). Read-модель будується з подій `CourseUpserted` і за потреби перебудовується повторним читанням топіка.
+
+Свідомий компроміс стилю — **eventual consistency**: зміна курсу з'являється в каталозі із затримкою до 5 с ([SRS-NFR-PERF-05](./srs.md#srs-nfr-perf-05)), доступ до курсу — до 2 с після оплати ([SRS-NFR-PERF-04](./srs.md#srs-nfr-perf-04)). Для інтерфейсу це компенсується статусом «Оплата обробляється» та опитуванням `GET /orders/{orderId}`. Сильна узгодженість потрібна лише всередині одного агрегата (замовлення) і забезпечується локальною транзакцією PostgreSQL.
+
+### 2.1.3. Ризики стилю та компенсаційні заходи
+
+| Ризик | Наслідок | Захід у проєкті |
+| :--- | :--- | :--- |
+| Kafka — єдина точка відмови (1 брокер, replication factor = 1 за [SRS-NFR-ENV-01](./srs.md#srs-nfr-env-01)) | Події не публікуються, доступ після оплати не видається | Transactional Outbox: замовлення та оплати приймаються, події накопичуються в таблиці `outbox` і публікуються після відновлення брокера (алгоритм [А1](#2331-алгоритм-а1-outbox-relay)). Сценарій перевіряється fault injection `docker stop kafka` на 5 хв. Для продуктивного середовища — 3 брокери, `replication.factor=3`, `min.insync.replicas=2`. |
+| Каскадні збої синхронних викликів | Зупинка кількох сервісів через один | Між мікросервісами немає синхронних викликів; виклик PSP — з timeout 3 с і 2 повторами, після коміту транзакції; `GlobalExceptionFilter` повертає 502 замість зависання. |
+| Дублікати подій (At-Least-Once) | Подвійна видача доступу | Idempotent Consumer: `processed_events` з `UNIQUE (event_id)` (алгоритм [А2](#2332-алгоритм-а2-idempotent-consumer-з-retry-та-dlq)). |
+| «Отруйні» повідомлення | Блокування партиції | 5 повторів з експоненційною затримкою, далі — DLQ і ручна повторна публікація адміністратором. |
+| Операційна вартість (FinOps) | Перевищення ресурсів одного хоста | Бюджет пам'яті: Kafka ≈ 1,5 ГБ, 4 × PostgreSQL ≈ 2 ГБ, Redis ≈ 0,5 ГБ, 5 сервісів × 256 МБ, Nginx, MinIO, Prometheus/Grafana ≈ 1,5 ГБ — разом ≈ 7 ГБ із 16 ГБ. Чотири логічні БД можна розмістити в одному екземплярі PostgreSQL з окремими користувачами без зміни коду. |
+| Складність налагодження розподілених сценаріїв | Довгий пошук причин збою | `X-Correlation-Id` у логах і заголовках подій, метрики consumer lag і розміру Outbox ([SRS-NFR-OBS-01](./srs.md#srs-nfr-obs-01), [SRS-NFR-OBS-02](./srs.md#srs-nfr-obs-02)). |
+
+### 2.1.4. Патерни проєктування рівня коду
+
+Стиль визначає взаємодію контейнерів; усередині кожного NestJS-сервісу застосовано такі патерни:
+
+| Патерн | Де застосовано | Яку проблему вирішує | Вимоги |
+| :--- | :--- | :--- | :--- |
+| CQRS (Command / Query handlers) | `@nestjs/cqrs`: `CreateOrderCommand`, `ConfirmPaymentCommand`; Query-обробники Catalog Query Service | Сценарії зміни стану ізольовані від читання; кожен обробник має одну відповідальність і тестується окремо | [SRS-FUN-13](./srs.md#srs-fun-13), [SRS-FUN-11](./srs.md#srs-fun-11) |
+| Mediator | `CommandBus` між контролером і обробником | Контролер не знає конкретного обробника; нові команди додаються без зміни контролера | — |
+| Repository | `IOrderRepository`, `IAccessGrantRepository` | Доменний код не залежить від TypeORM і SQL | [SRS-NFR-MAINT-01](./srs.md#srs-nfr-maint-01) |
+| Unit of Work | `TypeOrmUnitOfWork` | Замовлення і запис Outbox зберігаються атомарно в одній транзакції | [SRS-FUN-15](./srs.md#srs-fun-15) |
+| Dependency Injection + Ports & Adapters | DI-контейнер NestJS, токени `ORDER_REPOSITORY`, `PAYMENT_GATEWAY` | Принцип інверсії залежностей; адаптери PSP і Kafka замінюються in-memory реалізаціями в тестах | [SRS-NFR-MAINT-01](./srs.md#srs-nfr-maint-01) |
+| Adapter | `PspPaymentAdapter` | Зміна PSP не зачіпає доменну логіку | [SRS-FUN-16](./srs.md#srs-fun-16) |
+| State (через агрегат) | `Order Aggregate`: дозволені переходи `PENDING → PAID / EXPIRED / PAYMENT_FAILED` | Недопустимий перехід стану відхиляється доменною помилкою | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
+| Transactional Outbox | Course Service, Order Service | Атомарність «зміна даних + подія» без розподілених транзакцій | [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01) |
+| Idempotent Consumer | Access Service, Catalog Query Service | Безпечна повторна доставка | [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) |
+| Retry + Dead Letter Queue | Усі консюмери Kafka | Ізоляція помилкових повідомлень | [SRS-FUN-20](./srs.md#srs-fun-20) |
+| Chain of Responsibility | Конвеєр запиту NestJS: Guard → Interceptor → Pipe → Controller → Exception Filter | Наскрізні аспекти (безпека, валідація, логування) відокремлені від бізнес-логіки | [SRS-NFR-SEC-06](./srs.md#srs-nfr-sec-06) |
+
+### 2.1.5. Журнал архітектурних рішень (ADR)
+
+| ID | Рішення | Статус | Пов'язані вимоги |
+| :--- | :--- | :--- | :--- |
+| [ADR-001](./adr/0001-choice-of-technology.md) | Вибір брокера доменних подій — Apache Kafka замість RabbitMQ | Approved | [SRS-FUN-10](./srs.md#srs-fun-10), [SRS-FUN-19](./srs.md#srs-fun-19), [SRS-FUN-20](./srs.md#srs-fun-20), [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01), [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) |
+
+---
+
+## 2.2. Контекстне та контейнерне моделювання системи (C4 Model)
 
 <a id="diagram-level1"></a>
 
-### 2.1.1. C4 Level 1 — System Context Diagram
+### 2.2.1. C4 Level 1 — System Context Diagram
 
 ```mermaid
 flowchart TB
@@ -71,7 +144,7 @@ flowchart TB
 
 <a id="diagram-level2"></a>
 
-### 2.1.2. C4 Level 2 — Container Diagram
+### 2.2.2. C4 Level 2 — Container Diagram
 
 Система побудована за **мікросервісною архітектурою**, а не як моноліт. Діаграма фіксує такі принципи декомпозиції:
 
@@ -201,7 +274,9 @@ flowchart TB
 
 <a id="diagram-level3"></a>
 
-## 2.2. Компонентне моделювання критичного сервісу системи
+## 2.3. Компонентне моделювання та серверне ядро критичного сервісу
+
+### 2.3.1. C4 Level 3 — Component Diagram (Order Service)
 
 **Обраний сервіс:** мікросервіс Order Service (NestJS, TypeScript) із власною БД `order_db`. Обґрунтування вибору: сервіс одночасно виконує фінансову транзакцію, інтегрується із зовнішнім PSP, приймає вебхуки з неперевіреного периметра та є джерелом подій `OrderCreated` і `PaymentConfirmed`, від яких залежить видача доступу. Відмова або дефект цього сервісу безпосередньо порушує [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01) та [SRS-NFR-PERF-03](./srs.md#srs-nfr-perf-03).
 
@@ -281,7 +356,7 @@ flowchart TB
   class uow,pspa,price,relay,producer out
 ```
 
-### Опис компонентів
+#### Опис компонентів
 
 | Компонент | Шар | Роль | Взаємодія |
 | :--- | :--- | :--- | :--- |
@@ -295,7 +370,7 @@ flowchart TB
 | CourseEventsConsumer | Inbound | Kafka-консюмер `course.events`: оновлює локальний знімок ціни курсу (таблиця `course_snapshot`), що усуває синхронну залежність від Catalog Query Service ([SRS-NFR-REL-03](./srs.md#srs-nfr-rel-03)). | Порт `ICoursePriceReader` |
 | CommandBus | Application | Mediator (`@nestjs/cqrs`): маршрутизація команд до обробників. | Патерн Mediator |
 | CreateOrderHandler | Application | Сценарій створення замовлення: перевірка дубліката, фіксація ціни, збереження замовлення та події в одній транзакції, створення checkout-сесії PSP. | Порти `IUnitOfWork`, `ICoursePriceReader`, `IPaymentGateway` ([SRS-FUN-13](./srs.md#srs-fun-13), [SRS-FUN-15](./srs.md#srs-fun-15), [SRS-FUN-16](./srs.md#srs-fun-16)) |
-| ConfirmPaymentHandler | Application | Обробка вебхука PSP: переходи `PENDING / EXPIRED / PAYMENT_FAILED → PAID`, `PENDING → PAYMENT_FAILED`, запис `PaymentConfirmed` в Outbox; повторна доставка ігнорується. Алгоритм — [А3](#263-алгоритм-а3-обробка-вебхука-psp). | Порт `IUnitOfWork` ([SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27)) |
+| ConfirmPaymentHandler | Application | Обробка вебхука PSP: переходи `PENDING / EXPIRED / PAYMENT_FAILED → PAID`, `PENDING → PAYMENT_FAILED`, запис `PaymentConfirmed` в Outbox; повторна доставка ігнорується. Алгоритм — [А3](#2333-алгоритм-а3-обробка-вебхука-psp). | Порт `IUnitOfWork` ([SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27)) |
 | ExpireOrdersJob | Application | Переведення замовлень `PENDING` старших за 30 хв у `EXPIRED`. | `@nestjs/schedule` ([SRS-FUN-18](./srs.md#srs-fun-18)) |
 | Order Aggregate | Domain | Інваріанти та переходи станів; генерує доменні події. Не залежить від NestJS, TypeORM і Kafka. | Чистий TypeScript |
 | Ports | Domain | Інтерфейси `IOrderRepository`, `IUnitOfWork`, `IPaymentGateway`, `ICoursePriceReader`. | Dependency Inversion Principle: application-шар залежить від абстракцій, адаптери їх реалізують. |
@@ -305,384 +380,61 @@ flowchart TB
 | OutboxRelay | Background Worker | Вибірка неопублікованих записів `SELECT … FOR UPDATE SKIP LOCKED` (безпечно для кількох реплік), публікація, позначка `published_at` ([SRS-FUN-19](./srs.md#srs-fun-19)). | SQL / TCP 5432 |
 | KafkaProducerAdapter | Outbound | Продюсер `kafkajs` з `acks=all`, `idempotent=true`, ключ партиції `orderId`. | Kafka protocol / TCP 9092 ([ADR-001](./adr/0001-choice-of-technology.md)) |
 
-### Принципи, дотримані на рівні компонентів
+#### Принципи, дотримані на рівні компонентів
 
 - **Clean Architecture:** залежності спрямовані всередину (Inbound → Application → Domain ← Outbound). Контролери не мають доступу до репозиторіїв.
 - **Dependency Inversion (SOLID-D):** обробники отримують порти через DI-контейнер NestJS (`@Inject(ORDER_REPOSITORY)`); адаптери TypeORM, PSP та Kafka замінюються в тестах на in-memory реалізації.
 - **Single Responsibility (SOLID-S):** публікація подій винесена з обробників у `OutboxRelay`; обробник не знає про Kafka.
 - **Request pipeline NestJS:** Guard → Interceptor → Pipe → Controller → Exception Filter.
 
----
+### 2.3.2. Архітектура серверного ядра (Inbound → Core → Outbound)
 
-## 2.3. Документування архітектурних рішень (Architecture Decision Records)
+Кожен мікросервіс побудовано за однаковою схемою Clean Architecture (Ports & Adapters). Нижче її описано на прикладі Order Service; інші сервіси відрізняються лише набором адаптерів.
 
-| ID | Рішення | Статус | Пов'язані вимоги |
+**Структура модуля.** Код сервісу поділено на чотири шари, що відповідають каталогам `src/orders/`:
+
+| Шар | Каталог | Вміст | Від чого може залежати |
 | :--- | :--- | :--- | :--- |
-| [ADR-001](./adr/0001-choice-of-technology.md) | Вибір брокера доменних подій — Apache Kafka замість RabbitMQ | Approved | [SRS-FUN-10](./srs.md#srs-fun-10), [SRS-FUN-19](./srs.md#srs-fun-19), [SRS-FUN-20](./srs.md#srs-fun-20), [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01), [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) |
+| Inbound (вхідні адаптери) | `api/` | `OrdersController`, `PaymentWebhookController`, `CourseEventsConsumer`, DTO з декораторами `class-validator` | Application |
+| Application (сценарії) | `application/` | `CreateOrderHandler`, `ConfirmPaymentHandler`, `ExpireOrdersJob`, команди | Domain |
+| Domain (ядро) | `domain/` | `Order Aggregate`, value objects `Money`, `OrderStatus`, доменні події, інтерфейси портів | Ні від чого (чистий TypeScript) |
+| Outbound (вихідні адаптери) | `infrastructure/` | `TypeOrmUnitOfWork`, `PspPaymentAdapter`, `CoursePriceReader`, `OutboxRelay`, `KafkaProducerAdapter` | Domain (реалізує порти) |
 
----
+Правило залежностей перевіряється статично: ESLint-правило `import/no-restricted-paths` забороняє імпорт `infrastructure/` і `api/` із `domain/` та `application/` ([SRS-NFR-MAINT-02](./srs.md#srs-nfr-maint-02)).
 
-## 2.4. Проєктування та моделювання баз даних
+**Inbound — прийом і перевірка запиту.** Запит від API Gateway проходить конвеєр NestJS у фіксованому порядку:
 
-Шар збереження даних спроєктовано за принципом **database-per-service** ([C4 Level 2](#diagram-level2)). Кожен мікросервіс володіє власною базою; зовнішні ключі (FK) існують лише всередині однієї бази. Зв'язки між сутностями різних мікросервісів реалізовано **логічними посиланнями за UUID** без FK. Узгодженість між базами забезпечують доменні події Kafka ([ADR-001](./adr/0001-choice-of-technology.md)).
+1. `JwtAuthGuard` перевіряє підпис RS256 і строк дії access token, `RolesGuard` — роль із claim `role` (для вебхука замість них працює `PspSignatureGuard`). Помилка — 401 або 403 без звернення до БД.
+2. `CorrelationId & Metrics Interceptor` бере `X-Correlation-Id` від Gateway (або генерує UUID), додає його в контекст логера та запускає таймер гістограми.
+3. `ValidationPipe` (`whitelist: true`, `forbidNonWhitelisted: true`, `transform: true`) перетворює JSON на DTO і відхиляє невідомі поля — 400.
+4. Контролер перетворює DTO на команду. Ідентифікатор користувача береться лише з JWT (`sub`), а не з тіла запиту: `new CreateOrderCommand(user.sub, dto.courseId, idempotencyKey)`. Контролер не містить бізнес-правил і не звертається до репозиторіїв.
 
-**Загальні правила моделі даних (PostgreSQL 16):**
+Kafka-консюмер (`CourseEventsConsumer`) — теж вхідний адаптер: він перевіряє `eventId` у `processed_events` і викликає application-сервіс, як і контролер.
 
-| Правило | Рішення | Обґрунтування |
-| :--- | :--- | :--- |
-| Первинні ключі | `uuid` (UUIDv7, генерується застосунком) | Глобальна унікальність між мікросервісами; UUIDv7 впорядкований за часом, тому вставки в B-tree індекс не фрагментують його, на відміну від UUIDv4. |
-| Грошові суми | `integer` у мінімальних одиницях (`*_minor`) + `char(3)` валюта | Виключає похибки `float`; узгоджено з полем `amountMinor` API. |
-| Дата й час | `timestamptz` (UTC) | Однозначне порівняння строків дії (`expires_at`, TTL JWT). |
-| Перелічення | типи `ENUM` PostgreSQL | Обмеження допустимих станів на рівні БД. |
-| Конкурентні зміни | поле `version` (optimistic locking) | Захист від втрачених оновлень при паралельних запитах. |
-| Технічні поля | `created_at`, `updated_at`; `deleted_at` лише для `courses` | Аудит змін; soft delete для курсів, на які посилаються замовлення. |
+**Core — бізнес-логіка.** `CommandBus` передає команду обробнику. Обробник виконує сценарій:
 
-### 2.4.1. identity_db (Identity Service)
+1. читає знімок ціни курсу через порт `ICoursePriceReader`;
+2. перевіряє інваріанти через агрегат: курс опубліковано, у користувача немає доступу або активного замовлення (інакше доменна помилка `OrderAlreadyExists`);
+3. створює агрегат `Order` у статусі `PENDING` з фіксованою ціною і строком дії 30 хв; агрегат реєструє доменну подію `OrderCreated`;
+4. через `IUnitOfWork` зберігає агрегат і його події в одній транзакції.
 
-```mermaid
-erDiagram
-  USERS ||--o{ REFRESH_TOKENS : "має сесії"
-  USERS {
-    uuid id PK "UUIDv7"
-    varchar(254) email UK "lower(email), UNIQUE"
-    varchar(255) password_hash "Argon2id"
-    varchar(100) display_name
-    user_role role "ENUM: STUDENT, AUTHOR, ADMIN"
-    user_status status "ENUM: ACTIVE, BLOCKED, ANONYMIZED"
-    timestamptz created_at
-    timestamptz updated_at
-    timestamptz anonymized_at "NULL, GDPR"
-    int version "optimistic lock"
-  }
-  REFRESH_TOKENS {
-    uuid id PK
-    uuid user_id FK "ON DELETE CASCADE"
-    char(64) token_hash UK "SHA-256 hex"
-    uuid family_id "ланцюжок ротації"
-    timestamptz expires_at
-    timestamptz revoked_at "NULL"
-    timestamptz created_at
-  }
-```
+Агрегат не знає про HTTP, TypeORM чи Kafka, тому доменні правила покриваються швидкими unit-тестами без контейнерів ([SRS-NFR-MAINT-01](./srs.md#srs-nfr-maint-01)).
 
-| Поле | Тип | Обмеження | Опис |
-| :--- | :--- | :--- | :--- |
-| `users.id` | uuid | PK | Ідентифікатор користувача; передається в JWT як `sub`. |
-| `users.email` | varchar(254) | UNIQUE (`lower(email)`), NOT NULL | Логін; після анонімізації замінюється на `anonymized+<id>@invalid`. |
-| `users.password_hash` | varchar(255) | NOT NULL | Хеш Argon2id ([SRS-NFR-SEC-03](./srs.md#srs-nfr-sec-03)). |
-| `users.role` | user_role | NOT NULL, DEFAULT `STUDENT` | RBAC ([SRS-FUN-04](./srs.md#srs-fun-04)). |
-| `users.status` | user_status | NOT NULL | `ANONYMIZED` після запиту GDPR ([SRS-FUN-05](./srs.md#srs-fun-05)). |
-| `users.version` | int | NOT NULL, DEFAULT 0 | Optimistic locking. |
-| `refresh_tokens.token_hash` | char(64) | UNIQUE | SHA-256 токена; відкритий токен не зберігається. |
-| `refresh_tokens.family_id` | uuid | NOT NULL, INDEX | Ланцюжок ротації: повторне використання відкликаного токена анулює всю сім'ю ([SRS-FUN-03](./srs.md#srs-fun-03)). |
-| `refresh_tokens.expires_at`, `revoked_at` | timestamptz | `revoked_at` NULL | TTL 7 діб ([SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02)). |
+**Outbound — інфраструктура.** Вихідні адаптери реалізують порти домену:
 
-### 2.4.2. course_db (Course Service — Command side)
+- `TypeOrmUnitOfWork` відкриває транзакцію `QueryRunner` і виконує `INSERT orders` та `INSERT outbox` атомарно (`READ COMMITTED`, timeout 5 с);
+- `PspPaymentAdapter` викликається **після** коміту, щоб мережевий виклик не утримував з'єднання з БД; timeout 3 с, 2 повтори з тим самим ключем ідемпотентності `orderId`;
+- `OutboxRelay` — окремий фоновий процес, який кожні 500 мс публікує записи Outbox через `KafkaProducerAdapter` (`acks=all`, `idempotent=true`).
 
-```mermaid
-erDiagram
-  CATEGORIES ||--o{ COURSES : "класифікує"
-  COURSES ||--|{ LESSONS : "містить"
-  LESSONS ||--o{ COURSE_ASSETS : "має файли"
-  COURSES ||--o{ COURSE_TAGS : ""
-  TAGS ||--o{ COURSE_TAGS : ""
-  COURSES {
-    uuid id PK
-    uuid author_id "логічне посилання на identity.users"
-    smallint category_id FK
-    varchar(200) title
-    text description
-    int price_minor "копійки, CHECK >= 0"
-    char(3) currency "ISO 4217"
-    course_status status "ENUM: DRAFT, PUBLISHED, ARCHIVED"
-    timestamptz published_at "NULL"
-    timestamptz created_at
-    timestamptz updated_at
-    timestamptz deleted_at "NULL, soft delete"
-    int version "optimistic lock, версія події"
-  }
-  CATEGORIES {
-    smallint id PK
-    varchar(50) slug UK
-    varchar(100) name
-  }
-  TAGS {
-    int id PK
-    varchar(50) slug UK
-  }
-  COURSE_TAGS {
-    uuid course_id PK, FK
-    int tag_id PK, FK
-  }
-  LESSONS {
-    uuid id PK
-    uuid course_id FK
-    smallint position "UNIQUE(course_id, position)"
-    varchar(200) title
-    timestamptz created_at
-  }
-  COURSE_ASSETS {
-    uuid id PK
-    uuid lesson_id FK
-    varchar(512) object_key UK "ключ у MinIO"
-    varchar(100) content_type
-    bigint size_bytes
-    char(64) checksum_sha256
-    timestamptz created_at
-  }
-  OUTBOX {
-    uuid id PK "eventId"
-    varchar(50) aggregate_type
-    uuid aggregate_id "ключ партиції Kafka"
-    varchar(100) event_type
-    jsonb payload
-    jsonb headers "correlationId"
-    timestamptz created_at
-    timestamptz published_at "NULL"
-    smallint attempts
-    timestamptz next_attempt_at
-  }
-```
+**Обробка помилок.** Доменні помилки — це типізовані класи (`CourseNotFound`, `OrderAlreadyExists`). `GlobalExceptionFilter` перетворює їх на відповіді RFC 9457 із кодами 404 і 409 відповідно. Недопустимий перехід стану у вебхуку не є помилкою клієнта: алгоритм [А3](#2333-алгоритм-а3-обробка-вебхука-psp) лише фіксує його в `order_status_history` і повертає 204. Помилки PSP перетворюються на 502, усі інші — на 500 без stack trace і внутрішніх повідомлень; повний опис помилки записується лише в лог з `correlationId`.
 
-| Поле | Тип | Обмеження | Опис |
-| :--- | :--- | :--- | :--- |
-| `courses.author_id` | uuid | NOT NULL, INDEX | Логічне посилання на `identity_db.users.id`. |
-| `courses.category_id` | smallint | FK → `categories.id` | Нормалізований довідник замість рядка (3NF). |
-| `courses.price_minor` | int | CHECK (`price_minor` ≥ 0) | Ціна в копійках. |
-| `courses.status` | course_status | NOT NULL | У каталог потрапляють лише `PUBLISHED`. |
-| `courses.deleted_at` | timestamptz | NULL | Soft delete. |
-| `courses.version` | int | NOT NULL | Збільшується при кожній зміні; передається в `CourseUpserted.version`. |
-| `course_tags` | (uuid, int) | PK (`course_id`, `tag_id`) | Зв'язок M:N курсів і тегів. |
-| `lessons.position` | smallint | UNIQUE (`course_id`, `position`) | Порядок уроків. |
-| `course_assets.object_key` | varchar(512) | UNIQUE | Ключ об'єкта в MinIO ([SRS-FUN-08](./srs.md#srs-fun-08)). |
-| `outbox.*` | — | INDEX (`published_at`, `next_attempt_at`) WHERE `published_at` IS NULL | Transactional Outbox; структура ідентична в `order_db`. |
+**Наскрізний приклад — `POST /orders`.** `Nginx` → `JwtAuthGuard` / `RolesGuard` → `Interceptor` → `ValidationPipe` → `OrdersController` → `CommandBus` → `CreateOrderHandler` → `Order Aggregate` → `TypeOrmUnitOfWork` (COMMIT `orders` + `outbox`) → `PspPaymentAdapter` → відповідь 201 з `checkoutUrl`. Асинхронно: `OutboxRelay` → Kafka `order.events`. Час відповіді без урахування PSP обмежено p95 ≤ 250 мс ([SRS-NFR-PERF-03](./srs.md#srs-nfr-perf-03)).
 
-### 2.4.3. order_db (Order Service — Command side)
-
-```mermaid
-erDiagram
-  ORDERS ||--|{ ORDER_STATUS_HISTORY : "журнал переходів"
-  COURSE_SNAPSHOT ||--o{ ORDERS : "ціна на момент покупки"
-  ORDERS {
-    uuid id PK
-    uuid user_id "логічне посилання на identity.users"
-    uuid course_id FK
-    uuid client_request_id "Idempotency-Key, UNIQUE(user_id, client_request_id)"
-    order_status status "ENUM: PENDING, PAID, EXPIRED, PAYMENT_FAILED"
-    int amount_minor "CHECK >= 0"
-    char(3) currency
-    varchar(255) psp_session_id UK "NULL"
-    varchar(255) psp_payment_id "NULL"
-    timestamptz expires_at "created_at + 30 хв"
-    timestamptz paid_at "NULL"
-    timestamptz created_at
-    timestamptz updated_at
-    int version "optimistic lock"
-  }
-  ORDER_STATUS_HISTORY {
-    bigint id PK "IDENTITY"
-    uuid order_id FK
-    order_status from_status "NULL для першого запису"
-    order_status to_status
-    varchar(50) reason "CREATED, PSP_WEBHOOK, TTL, AMOUNT_MISMATCH"
-    timestamptz changed_at
-  }
-  COURSE_SNAPSHOT {
-    uuid course_id PK "з події CourseUpserted"
-    varchar(200) title
-    int price_minor
-    char(3) currency
-    boolean is_published
-    int source_version "версія події, захист від застарілих"
-    timestamptz updated_at
-  }
-  PSP_WEBHOOK_EVENTS {
-    varchar(255) event_id PK "ідентифікатор події PSP"
-    varchar(50) event_type
-    timestamptz received_at
-  }
-  OUTBOX {
-    uuid id PK "eventId"
-    varchar(50) aggregate_type
-    uuid aggregate_id "ключ партиції = orderId"
-    varchar(100) event_type "OrderCreated, PaymentConfirmed"
-    jsonb payload
-    jsonb headers
-    timestamptz created_at
-    timestamptz published_at "NULL"
-    smallint attempts
-    timestamptz next_attempt_at
-  }
-```
-
-| Поле | Тип | Обмеження | Опис |
-| :--- | :--- | :--- | :--- |
-| `orders.user_id` | uuid | NOT NULL | Логічне посилання на `identity_db.users.id` (з JWT). |
-| `orders.course_id` | uuid | FK → `course_snapshot.course_id` | Знімок курсу в межах тієї самої БД. |
-| `orders.client_request_id` | uuid | UNIQUE (`user_id`, `client_request_id`) | Значення заголовка `Idempotency-Key`. |
-| `orders.status` | order_status | NOT NULL | `PENDING`, `PAID`, `EXPIRED`, `PAYMENT_FAILED`. |
-| `orders.amount_minor`, `currency` | int, char(3) | CHECK ≥ 0 | Ціна на момент покупки. Навмисна копія з `course_snapshot`, а не надлишковість: ціна курсу може змінитися після покупки. |
-| `orders.psp_session_id` | varchar(255) | UNIQUE, NULL | Пошук замовлення у вебхуку ([А3](#263-алгоритм-а3-обробка-вебхука-psp)). |
-| `orders.expires_at` | timestamptz | NOT NULL | `created_at` + 30 хв ([SRS-FUN-18](./srs.md#srs-fun-18)). |
-| — | — | UNIQUE (`user_id`, `course_id`) WHERE `status` = `'PENDING'` | Частковий індекс: не більше одного активного замовлення на курс ([SRS-FUN-14](./srs.md#srs-fun-14)). |
-| `order_status_history` | — | FK → `orders.id` | Аудит-лог переходів станів. |
-| `course_snapshot.source_version` | int | NOT NULL | Подія з меншою версією ігнорується (захист від застарілих подій). |
-| `psp_webhook_events.event_id` | varchar(255) | PK | Ідемпотентність вебхука PSP. |
-
-### 2.4.4. access_db (Access Service)
-
-```mermaid
-erDiagram
-  ASSET_SNAPSHOT }o--|| ACCESS_GRANTS : "course_id (логічний зв'язок)"
-  ACCESS_GRANTS {
-    uuid id PK
-    uuid user_id "логічне посилання"
-    uuid course_id "логічне посилання"
-    uuid order_id UK "одне замовлення - один доступ"
-    grant_status status "ENUM: ACTIVE, REVOKED"
-    timestamptz granted_at
-    timestamptz revoked_at "NULL"
-    int version
-  }
-  PROCESSED_EVENTS {
-    uuid event_id PK "Idempotent Consumer"
-    varchar(100) event_type
-    timestamptz processed_at
-  }
-  ASSET_SNAPSHOT {
-    uuid asset_id PK "з події CourseUpserted"
-    uuid course_id "індекс"
-    varchar(512) object_key
-    varchar(100) content_type
-    int source_version
-  }
-```
-
-| Поле | Тип | Обмеження | Опис |
-| :--- | :--- | :--- | :--- |
-| `access_grants.order_id` | uuid | UNIQUE | Одне оплачене замовлення — один доступ. |
-| — | — | UNIQUE (`user_id`, `course_id`) | Повторна купівля курсу не створює другого доступу. |
-| `access_grants.status` | grant_status | NOT NULL | `ACTIVE`, `REVOKED`. |
-| `processed_events.event_id` | uuid | PK | Idempotent Consumer ([SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02)). |
-| `asset_snapshot.object_key` | varchar(512) | NOT NULL | Знімок файлів курсу з `CourseUpserted` для генерації presigned URL без виклику Course Service. |
-
-### 2.4.5. catalog_read_model (Redis 7, Catalog Query Service)
-
-Read-модель денормалізована під запити каталогу ([SRS-FUN-11](./srs.md#srs-fun-11), [SRS-FUN-12](./srs.md#srs-fun-12)): картка курсу зберігається як HASH, фасетні фільтри — як ZSET-індекси. Запит із кількома фільтрами виконується через `ZINTERSTORE` у тимчасовий ключ (TTL 30 с) і `ZRANGE … BYSCORE LIMIT`.
-
-```mermaid
-classDiagram
-  direction LR
-  class CourseHash {
-    <<HASH course:«courseId»>>
-    +string id
-    +string title
-    +string authorId
-    +string category
-    +string tags  JSON array
-    +int priceMinor
-    +string currency
-    +string publishedAt  ISO 8601
-    +int version
-  }
-  class CategoryIndex {
-    <<ZSET idx:category:«slug»>>
-    +member courseId
-    +score publishedAt epoch ms
-  }
-  class TagIndex {
-    <<ZSET idx:tag:«slug»>>
-    +member courseId
-    +score publishedAt epoch ms
-  }
-  class AuthorIndex {
-    <<ZSET idx:author:«authorId»>>
-    +member courseId
-    +score publishedAt epoch ms
-  }
-  class PriceIndex {
-    <<ZSET idx:price>>
-    +member courseId
-    +score priceMinor
-  }
-  class PublishedIndex {
-    <<ZSET idx:published>>
-    +member courseId
-    +score publishedAt epoch ms
-  }
-  CategoryIndex ..> CourseHash : courseId
-  TagIndex ..> CourseHash : courseId
-  AuthorIndex ..> CourseHash : courseId
-  PriceIndex ..> CourseHash : courseId
-  PublishedIndex ..> CourseHash : courseId
-```
-
-| Ключ | Тип Redis | Вміст | Оновлення |
-| :--- | :--- | :--- | :--- |
-| `course:<courseId>` | HASH | Поля картки курсу, `version` | `HSET` при `CourseUpserted`, якщо `event.version` > `version` |
-| `idx:category:<slug>`, `idx:tag:<slug>`, `idx:author:<authorId>` | ZSET | `courseId`, score = `publishedAt` | `ZADD` / `ZREM` при зміні категорії, тегів або статусу |
-| `idx:price` | ZSET | `courseId`, score = `priceMinor` | Фільтр `priceMin` / `priceMax` через `BYSCORE` |
-| `idx:published` | ZSET | `courseId`, score = `publishedAt` | Сортування та курсорна пагінація |
-
-### 2.4.6. План індексування
-
-| БД | Індекс | Тип | Запит / вимога |
-| :--- | :--- | :--- | :--- |
-| identity_db | `UNIQUE (lower(email))` | B-tree (expression) | Логін без урахування регістру |
-| identity_db | `refresh_tokens (token_hash)` UNIQUE, `(family_id)` | B-tree | Ротація та відкликання сім'ї токенів |
-| course_db | `courses (author_id)`, `(status, published_at)` | B-tree | Список курсів автора; вибірка опублікованих |
-| course_db, order_db | `outbox (next_attempt_at) WHERE published_at IS NULL` | B-tree, partial | Вибірка Outbox Relay без сканування опублікованих записів ([А1](#261-алгоритм-а1-outbox-relay)) |
-| order_db | `orders (user_id, course_id) WHERE status = 'PENDING'` UNIQUE | B-tree, partial | [SRS-FUN-14](./srs.md#srs-fun-14) |
-| order_db | `orders (status, expires_at) WHERE status = 'PENDING'` | B-tree, partial | `ExpireOrdersJob` ([SRS-FUN-18](./srs.md#srs-fun-18)) |
-| order_db | `orders (psp_session_id)` UNIQUE | B-tree | Пошук замовлення у вебхуку ([А3](#263-алгоритм-а3-обробка-вебхука-psp)) |
-| access_db | `access_grants (user_id, course_id)` UNIQUE | B-tree | Перевірка доступу перед видачею URL ([SRS-FUN-23](./srs.md#srs-fun-23)) |
-| access_db | `asset_snapshot (course_id)` | B-tree | Перелік файлів курсу |
-
-GIN та векторні індекси (HNSW) не застосовуються: повнотекстовий і семантичний пошук не входять до вимог SRS, фасетні фільтри обслуговуються Redis.
-
----
-
-## 2.5. Специфікація міжсервісних контрактів (API)
-
-Контракти розроблено за підходом **API-First**. Деталізовану специфікацію ендпоінтів у форматі OpenAPI 3.0 зафіксовано у файлі [openapi.yaml](./api/openapi.yaml). Специфікація придатна для генерації серверних стабів NestJS і клієнтського SDK для React (`openapi-generator`).
-
-### 2.5.1. Синхронні REST-інтерфейси (Web SPA / PSP → API Gateway → мікросервіс)
-
-| Метод і шлях | Від → До | Авторизація | Успіх | Помилки | Вимоги |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `GET /catalog/courses` | Web SPA → Catalog Query Service | — | 200 | 400, 429, 500 | [SRS-FUN-11](./srs.md#srs-fun-11) |
-| `GET /catalog/courses/{courseId}` | Web SPA → Catalog Query Service | — | 200 | 400, 404, 429, 500 | [SRS-FUN-12](./srs.md#srs-fun-12) |
-| `POST /orders` | Web SPA → Order Service | JWT, роль `STUDENT`; заголовок `Idempotency-Key` | 201 / 200 (повтор) | 400, 401, 403, 404, 409, 429, 500, 502 | [SRS-FUN-13…16](./srs.md#srs-fun-13) |
-| `GET /orders/{orderId}` | Web SPA → Order Service | JWT, власник замовлення | 200 | 400, 401, 403, 404, 500 | [SRS-FUN-13](./srs.md#srs-fun-13) |
-| `POST /webhooks/psp` | PSP → Order Service | HMAC-SHA256 (`X-PSP-Signature`, `X-PSP-Timestamp`) | 204 | 400, 401, 404, 500 | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
-| `GET /access/courses` | Web SPA → Access Service | JWT | 200 | 401, 500 | [SRS-FUN-24](./srs.md#srs-fun-24) |
-| `POST /access/courses/{courseId}/assets/{assetId}/download-url` | Web SPA → Access Service | JWT, активний Access Grant | 201 | 400, 401, 403, 404, 429, 500 | [SRS-FUN-23](./srs.md#srs-fun-23) |
-
-### 2.5.2. Проєктні рішення контракту
-
-- Формат помилок — RFC 9457 `application/problem+json` з полями `correlationId` та `errors[]` для валідації полів.
-- Гроші — об'єкт `Money { amountMinor: int32, currency: ISO 4217 }`; узгоджено з `*_minor` у БД.
-- `POST /orders` ідемпотентний за `Idempotency-Key`: повторний запит повертає 200 із наявним замовленням.
-- Пагінація — курсорна (`cursor`, `limit` ≤ 50), без `OFFSET`, що узгоджено з ZSET-індексами Redis.
-- `securitySchemes`: `bearerAuth` (JWT RS256) і `pspSignature` (HMAC вебхука). Ендпоінти каталогу публічні (`security: []`).
-
-### 2.5.3. Асинхронні контракти (доменні події Kafka)
-
-| Подія | Топік, ключ | Продюсер → Консюмери | Поля `payload` |
-| :--- | :--- | :--- | :--- |
-| `CourseUpserted` | `course.events`, `courseId` | Course → Catalog Query, Order, Access | `courseId`, `version`, `title`, `authorId`, `category`, `tags[]`, `priceMinor`, `currency`, `status`, `publishedAt`, `assets[] {assetId, objectKey, contentType}` |
-| `OrderCreated` | `order.events`, `orderId` | Order → (аналітика, резерв) | `orderId`, `userId`, `courseId`, `amountMinor`, `currency`, `createdAt` |
-| `PaymentConfirmed` | `order.events`, `orderId` | Order → Access | `orderId`, `userId`, `courseId`, `amountMinor`, `currency`, `paidAt` |
-
-Усі події мають конверт `{ eventId: uuid, eventType, occurredAt, correlationId, payload }`; `eventId` збігається з `outbox.id`.
-
----
-
-## 2.6. Моделювання логіки критичних вузлів
+### 2.3.3. Алгоритми критичних вузлів
 
 Алгоритми записано за правилами нормоконтролю: присвоювання — `:=`, порівняння — `=`, `≠`, `≤`, `≥`; логічні зв'язки — `AND`, `OR`, `NOT`; елементи колекцій — `Batch[i]`. Блок-схеми: термінатор — овал, процес — прямокутник, рішення — ромб, ввід/вивід — паралелограм.
 
-### 2.6.1. Алгоритм А1. Outbox Relay
+#### 2.3.3.1. Алгоритм А1. Outbox Relay
 
 **Призначення.** Гарантована публікація подій з таблиці `outbox` у Kafka ([SRS-FUN-19](./srs.md#srs-fun-19), [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01)). Викликається планувальником кожні 500 мс у Course Service і Order Service.
 
@@ -739,10 +491,10 @@ graph TD
 | Kafka недоступна | Подія залишається в `outbox`, затримка до наступної спроби зростає до 60 с; втрати подій немає. |
 | Порядок подій агрегата | Після першої невдачі цикл переривається: пізніші події не публікуються раніше за ранішу. |
 | Кілька реплік сервісу | `FOR UPDATE SKIP LOCKED` виключає подвійну публікацію одного запису. |
-| Помилка БД | `ROLLBACK`; Kafka могла отримати частину подій — дублікати відсікає Idempotent Consumer ([А2](#262-алгоритм-а2-idempotent-consumer-з-retry-та-dlq)). |
+| Помилка БД | `ROLLBACK`; Kafka могла отримати частину подій — дублікати відсікає Idempotent Consumer ([А2](#2332-алгоритм-а2-idempotent-consumer-з-retry-та-dlq)). |
 | Нескінченний цикл | Неможливий: `i` зростає до `n ≤ N`, при невдачі цикл переривається. |
 
-### 2.6.2. Алгоритм А2. Idempotent Consumer з Retry та DLQ
+#### 2.3.3.2. Алгоритм А2. Idempotent Consumer з Retry та DLQ
 
 **Призначення.** Видача доступу після `PaymentConfirmed` рівно один раз за умови At-Least-Once доставки ([SRS-FUN-20…22](./srs.md#srs-fun-20), [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02)). Виконується в Access Service.
 
@@ -808,7 +560,7 @@ graph TD
 | DLQ недоступна | Offset не фіксується — подія не втрачається. |
 | Користувач уже має доступ | `ON CONFLICT DO NOTHING` за `UNIQUE (user_id, course_id)`. |
 
-### 2.6.3. Алгоритм А3. Обробка вебхука PSP
+#### 2.3.3.3. Алгоритм А3. Обробка вебхука PSP
 
 **Призначення.** Підтвердження оплати замовлення ([SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27), [SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05)). Виконується в Order Service (`PspSignatureGuard` + `ConfirmPaymentHandler`). `History(...)` — вставка в `order_status_history`.
 
@@ -897,11 +649,704 @@ graph TD
 
 ---
 
-## 2.7. Інтеграційний аудит та верифікація цілісності доменів
+## 2.4. Безпека застосунку (AppSec)
 
-Проведено наскрізну перевірку узгодженості трьох артефактів: моделі даних ([2.4](#24-проєктування-та-моделювання-баз-даних)), API-контракту ([2.5](#25-специфікація-міжсервісних-контрактів-api), [openapi.yaml](./api/openapi.yaml)) та алгоритмів ([2.6](#26-моделювання-логіки-критичних-вузлів)).
+Модель захисту побудовано за принципом **Defense in Depth**: кожен запит проходить кілька незалежних рубежів (Gateway → Guard → Pipe → домен → БД), і обхід одного з них не дає доступу до даних. Заходи систематизовано за OWASP Top 10:2021 та OWASP ASVS 4.0 (рівень 2).
 
-### 2.7.1. Виявлені та усунені розбіжності
+### 2.4.1. Межі довіри та поверхня атаки
+
+| Межа довіри | Вхідні дані | Основні загрози (STRIDE) | Рубіж захисту |
+| :--- | :--- | :--- | :--- |
+| Інтернет → API Gateway | HTTPS-запити браузера | Spoofing, DoS, Tampering | TLS 1.3, Rate Limiting, ліміт розміру тіла, заголовки безпеки |
+| PSP → API Gateway | Вебхук | Spoofing, Replay | HMAC-SHA256 + часова мітка ≤ 300 с, ідемпотентність за `eventId` |
+| Gateway → мікросервіс | Запит з JWT | Elevation of Privilege, Information Disclosure (IDOR) | `JwtAuthGuard`, `RolesGuard`, перевірка власника ресурсу |
+| Мікросервіс → БД / Kafka / MinIO | SQL, події, S3 API | Tampering, Information Disclosure | Окремі облікові дані на сервіс, параметризовані запити, приватний bucket |
+| Браузер → MinIO | Presigned URL | Information Disclosure | Підпис S3 V4, строк дії 15 хв, лише `GET` одного об'єкта |
+
+### 2.4.2. Автентифікація та керування сесіями
+
+| Механізм | Параметри | Вимога |
+| :--- | :--- | :--- |
+| Хешування паролів | Argon2id (`argon2`, libsodium): `memoryCost = 19 456 KiB` (19 МіБ), `timeCost = 2`, `parallelism = 1`, сіль 16 байт, хеш 32 байти — мінімальна конфігурація OWASP Password Storage Cheat Sheet | [SRS-NFR-SEC-03](./srs.md#srs-nfr-sec-03) |
+| Політика пароля | 12–128 символів, перевірка за списком 10 000 найпоширеніших паролів; без вимог до складу (NIST SP 800-63B) | [SRS-FUN-01](./srs.md#srs-fun-01) |
+| Access token | JWT RS256, ключ RSA 2048 біт, TTL 15 хв; claims `sub`, `role`, `iat`, `exp`, `jti`, `kid`. Перевіряється лише `alg = RS256`, токени з `alg: none` або HS256 відхиляються | [SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02) |
+| Публікація ключів | JWKS `/.well-known/jwks.json`; ротація ключа кожні 90 діб, старий ключ публікується ще 15 хв (TTL access token) | [SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02) |
+| Refresh token | Випадкові 256 біт, у БД — лише SHA-256 хеш; TTL 7 діб; cookie `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`. Ротація при кожному використанні; повторне використання старого токена анулює всю «сім'ю» токенів користувача | [SRS-FUN-03](./srs.md#srs-fun-03) |
+| Захист від перебору | 5 запитів/хв на IP для `/auth/login` і `/auth/register` (Nginx); після 10 невдалих входів за 15 хв обліковий запис блокується на 15 хв; відповідь 401 однакова для невірного e-mail і пароля | [SRS-NFR-SEC-04](./srs.md#srs-nfr-sec-04) |
+
+Access token зберігається лише в пам'яті SPA (не в `localStorage`), тому XSS не може викрасти його з диска; refresh token недоступний JavaScript через `HttpOnly`. `SameSite=Strict` і обмеження `Path` унеможливлюють CSRF на `/auth/refresh`.
+
+### 2.4.3. Авторизація: RBAC та захист від IDOR
+
+**RBAC.** Ролі `STUDENT`, `AUTHOR`, `ADMIN` зберігаються в claim `role`. Декоратор `@Roles(...)` з `RolesGuard` застосовано на рівні контролера, а глобальний guard за замовчуванням вимагає автентифікації (deny by default). Публічні маршрути явно позначено `@Public()` — це лише `GET /catalog/*` і `/auth/*`.
+
+**IDOR (Insecure Direct Object Reference).** Ідентифікатори ресурсів — UUIDv7, але непередбачуваність ID не вважається захистом. Кожен запит до ресурсу користувача фільтрується за власником на рівні запиту до БД:
+
+| Маршрут | Перевірка власника | Відповідь при чужому ресурсі |
+| :--- | :--- | :--- |
+| `GET /orders/{orderId}` | `WHERE id = :orderId AND user_id = :sub` | 404 (не 403), щоб не розкривати факт існування замовлення |
+| `GET /access/courses` | `WHERE user_id = :sub` — параметра `userId` в API немає | — |
+| `POST /access/courses/{courseId}/assets/{assetId}/download-url` | Активний `access_grants (user_id = :sub, course_id = :courseId)` і `asset_snapshot.course_id = :courseId` | 403, якщо доступу немає; 404, якщо файл не належить курсу |
+| Зміна курсу (Course Service) | `courses.author_id = :sub` або роль `ADMIN` | 403 |
+
+### 2.4.4. Валідація вводу та захист від Mass Assignment
+
+- Глобальний `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true })`: поля, яких немає в DTO, призводять до 400 ([SRS-NFR-SEC-06](./srs.md#srs-nfr-sec-06)). Контракт це дублює: `additionalProperties: false` у схемах запитів [openapi.yaml](./api/openapi.yaml).
+- **Mass Assignment.** DTO містять лише поля, які клієнт має право задавати. `CreateOrderRequest` має одне поле `courseId`; `userId` береться з JWT, ціна — зі знімка курсу, статус — з агрегата. Запит `{"courseId": "…", "price": {"amountMinor": 1}, "status": "PAID"}` відхиляється з 400. DTO ніколи не передаються в `repository.save()` напряму — лише через методи агрегата.
+- **Injection (A03).** Доступ до PostgreSQL — лише через параметризовані запити TypeORM; конкатенація SQL заборонена правилом ESLint і перевіряється Semgrep у CI. Ключі Redis формуються лише з валідованих значень (`^[a-z0-9-]{1,50}$`).
+- **Ліміти розміру.** Обмеження довжини рядків і масивів задано в DTO та OpenAPI (`maxLength`, `maxItems`); розмір тіла запиту обмежує Gateway (див. [2.5.5](#255-потоки-даних-та-політики-периметра-data-flows)).
+
+### 2.4.5. Захист периметра та конфігурація
+
+- TLS 1.3 на Nginx, HSTS `max-age=31536000; includeSubDomains` ([SRS-NFR-SEC-01](./srs.md#srs-nfr-sec-01)).
+- Заголовки безпеки (`helmet` + Nginx): `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`; заголовок `Server` і `X-Powered-By` вимкнено.
+- CORS: SPA і API обслуговуються з одного origin, тому крос-доменні запити заборонені; дозволений лише явний перелік origin з конфігурації, без `*` і без `credentials` для сторонніх доменів.
+- `GlobalExceptionFilter` не повертає stack trace, SQL-повідомлення і назви внутрішніх сервісів.
+- Контейнери запускаються від непривілейованого користувача (`USER node`), з `read_only: true` файловою системою та `cap_drop: [ALL]`; порти БД, Kafka, Redis, MinIO не публікуються назовні Docker-мережі.
+- SSRF (A10): сервіси не виконують запитів за URL, отриманими від клієнта; адреса PSP задана в конфігурації, presigned URL генерується сервером.
+
+### 2.4.6. Керування секретами
+
+| Секрет | Зберігання | Ротація |
+| :--- | :--- | :--- |
+| Приватний ключ JWT (RSA 2048) | Docker secret `/run/secrets/jwt_private_key`, доступний лише Identity Service | 90 діб, через `kid` |
+| Секрет HMAC вебхука PSP | Docker secret Order Service | За регламентом PSP |
+| Паролі БД (окремий користувач на сервіс, лише права на власну схему) | Docker secrets | При компрометації |
+| Ключі доступу MinIO | Docker secrets; Course — права запису, Access — лише читання та підпис URL | 90 діб |
+
+Секрети не зберігаються в Git: `.env` додано до `.gitignore`, у репозиторії — лише `.env.example`. GitHub Secret Scanning і `gitleaks` у CI блокують коміт із ключем.
+
+### 2.4.7. Аудит-логування
+
+Події безпеки записуються окремим логером із полем `"audit": true` у JSON-форматі разом із `correlationId`, `userId` (UUID), IP-адресою та результатом:
+
+- вхід (успіх / невдача), блокування облікового запису, ротація та анулювання refresh token;
+- зміна ролі користувача, видалення (анонімізація) облікового запису;
+- переходи статусу замовлення, розбіжність суми оплати (`AMOUNT_MISMATCH`), відхилені вебхуки з невірним підписом;
+- видача presigned URL, повторна публікація подій з DLQ адміністратором.
+
+Персональні дані (e-mail, ім'я) у логи не потрапляють ([SRS-NFR-SEC-09](./srs.md#srs-nfr-sec-09)): Pino `redact` маскує поля `email`, `password`, `authorization`, `cookie`. Дані платіжних карток система не отримує взагалі ([SRS-NFR-SEC-07](./srs.md#srs-nfr-sec-07)). Строк зберігання аудит-логів — 90 діб.
+
+### 2.4.8. Безпека ланцюга постачання
+
+- `npm ci` з `package-lock.json`, заборона скриптів встановлення сторонніх пакетів за замовчуванням (`ignore-scripts`).
+- Dependabot: щотижнева перевірка npm-залежностей, Docker-образів і GitHub Actions.
+- Trivy у GitHub Actions сканує залежності та образи; збірка зупиняється при знахідках рівня `CRITICAL` або `HIGH` ([SRS-NFR-SEC-08](./srs.md#srs-nfr-sec-08)).
+- SonarQube Quality Gate і ESLint (`eslint-plugin-security`) — 0 blocker/critical ([SRS-NFR-MAINT-02](./srs.md#srs-nfr-maint-02)); базові образи — `node:22-alpine` з фіксованим digest.
+
+### 2.4.9. Відповідність OWASP Top 10:2021
+
+| Категорія OWASP | Заходи в проєкті | Розділ |
+| :--- | :--- | :--- |
+| A01 Broken Access Control | Deny by default, RBAC Guards, фільтр за власником (IDOR), presigned URL 15 хв | [2.4.3](#243-авторизація-rbac-та-захист-від-idor) |
+| A02 Cryptographic Failures | TLS 1.3, Argon2id, JWT RS256, хеш refresh token | [2.4.2](#242-автентифікація-та-керування-сесіями) |
+| A03 Injection | Параметризовані запити, `ValidationPipe`, regex-обмеження параметрів | [2.4.4](#244-валідація-вводу-та-захист-від-mass-assignment) |
+| A04 Insecure Design | Модель загроз, ідемпотентність, Rate Limiting, перевірка суми оплати | [2.4.1](#241-межі-довіри-та-поверхня-атаки) |
+| A05 Security Misconfiguration | Заголовки безпеки, закритий CORS, non-root контейнери, без stack trace | [2.4.5](#245-захист-периметра-та-конфігурація) |
+| A06 Vulnerable and Outdated Components | Dependabot, Trivy, фіксовані версії образів | [2.4.8](#248-безпека-ланцюга-постачання) |
+| A07 Identification and Authentication Failures | Ліміт входів, блокування облікового запису, ротація refresh token | [2.4.2](#242-автентифікація-та-керування-сесіями) |
+| A08 Software and Data Integrity Failures | HMAC-підпис вебхука, `npm ci` з lock-файлом | [2.4.1](#241-межі-довіри-та-поверхня-атаки), [2.4.8](#248-безпека-ланцюга-постачання) |
+| A09 Security Logging and Monitoring Failures | Аудит-лог, `correlationId`, алерти Prometheus | [2.4.7](#247-аудит-логування) |
+| A10 Server-Side Request Forgery | Немає запитів за URL від клієнта | [2.4.5](#245-захист-периметра-та-конфігурація) |
+
+---
+
+## 2.5. Специфікація міжсервісних контрактів (API)
+
+Контракти розроблено за підходом **API-First**. Деталізовану специфікацію ендпоінтів у форматі OpenAPI 3.0 зафіксовано у файлі [openapi.yaml](./api/openapi.yaml). Специфікація придатна для генерації серверних стабів NestJS і клієнтського SDK для React (`openapi-generator`).
+
+### 2.5.1. Синхронні REST-інтерфейси (Web SPA / PSP → API Gateway → мікросервіс)
+
+| Метод і шлях | Від → До | Авторизація | Успіх | Помилки | Вимоги |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `POST /auth/register` | Web SPA → Identity Service | — | 201 | 400, 409, 413, 429, 500 | [SRS-FUN-01](./srs.md#srs-fun-01) |
+| `POST /auth/login` | Web SPA → Identity Service | — | 200 | 400, 401, 413, 429, 500 | [SRS-FUN-02](./srs.md#srs-fun-02) |
+| `POST /auth/refresh` | Web SPA → Identity Service | cookie `refresh_token` | 200 | 401, 429, 500 | [SRS-FUN-03](./srs.md#srs-fun-03) |
+| `GET /catalog/courses` | Web SPA → Catalog Query Service | — | 200 | 400, 429, 500 | [SRS-FUN-11](./srs.md#srs-fun-11) |
+| `GET /catalog/courses/{courseId}` | Web SPA → Catalog Query Service | — | 200 | 400, 404, 429, 500 | [SRS-FUN-12](./srs.md#srs-fun-12) |
+| `POST /orders` | Web SPA → Order Service | JWT, роль `STUDENT`; заголовок `Idempotency-Key` | 201 / 200 (повтор) | 400, 401, 403, 404, 409, 413, 429, 500, 502 | [SRS-FUN-13…16](./srs.md#srs-fun-13) |
+| `GET /orders/{orderId}` | Web SPA → Order Service | JWT, власник замовлення | 200 | 400, 401, 403, 404, 429, 500 | [SRS-FUN-13](./srs.md#srs-fun-13) |
+| `POST /webhooks/psp` | PSP → Order Service | HMAC-SHA256 (`X-PSP-Signature`, `X-PSP-Timestamp`) | 204 | 400, 401, 403, 404, 413, 429, 500 | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
+| `GET /access/courses` | Web SPA → Access Service | JWT | 200 | 400, 401, 429, 500 | [SRS-FUN-24](./srs.md#srs-fun-24) |
+| `POST /access/courses/{courseId}/assets/{assetId}/download-url` | Web SPA → Access Service | JWT, активний Access Grant | 201 | 400, 401, 403, 404, 429, 500 | [SRS-FUN-23](./srs.md#srs-fun-23) |
+
+### 2.5.2. Проєктні рішення контракту
+
+- Формат помилок — RFC 9457 `application/problem+json` з полями `correlationId` та `errors[]` для валідації полів.
+- Гроші — об'єкт `Money { amountMinor: int32, currency: ISO 4217 }`; узгоджено з `*_minor` у БД.
+- `POST /orders` ідемпотентний за `Idempotency-Key`: повторний запит повертає 200 із наявним замовленням.
+- Пагінація — курсорна (`cursor`, `limit` ≤ 50), без `OFFSET`, що узгоджено з ZSET-індексами Redis.
+- `securitySchemes`: `bearerAuth` (JWT RS256), `refreshCookie` (cookie `refresh_token`) і `pspSignature` (HMAC вебхука). Ендпоінти каталогу, реєстрації та входу публічні (`security: []`).
+- Для замовлення іншого користувача `GET /orders/{orderId}` повертає 404, а не 403, щоб не розкривати факт його існування; 403 означає лише недостатню роль.
+
+### 2.5.3. Асинхронні контракти (доменні події Kafka)
+
+| Подія | Топік, ключ | Продюсер → Консюмери | Поля `payload` |
+| :--- | :--- | :--- | :--- |
+| `CourseUpserted` | `course.events`, `courseId` | Course → Catalog Query, Order, Access | `courseId`, `version`, `title`, `authorId`, `category`, `tags[]`, `priceMinor`, `currency`, `status`, `publishedAt`, `assets[] {assetId, objectKey, contentType}` |
+| `OrderCreated` | `order.events`, `orderId` | Order → (аналітика, резерв) | `orderId`, `userId`, `courseId`, `amountMinor`, `currency`, `createdAt` |
+| `PaymentConfirmed` | `order.events`, `orderId` | Order → Access | `orderId`, `userId`, `courseId`, `amountMinor`, `currency`, `paidAt` |
+
+Усі події мають конверт `{ eventId: uuid, eventType, occurredAt, correlationId, payload }`; `eventId` збігається з `outbox.id`.
+
+### 2.5.4. Карта інтерфейсних маршрутів (топологія API)
+
+Кожен зовнішній маршрут має ідентифікатор `API-REQ-xx`. Таблиця збігається з [openapi.yaml](./api/openapi.yaml) за методом, шляхом, тілом запиту та схемою відповіді (перевіряється скриптом, див. [2.8.3](#283-production-readiness-report)). Базовий шлях — `https://<host>/api/v1`.
+
+| ID | Метод | URI | Контейнер (upstream) | Payload запиту | Успішна відповідь | Авторизація | Вимоги |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| API-REQ-01 | `POST` | `/auth/register` | Identity Service | `RegisterRequest {email, password, displayName}` | 201 `UserProfile` | — | [SRS-FUN-01](./srs.md#srs-fun-01) |
+| API-REQ-02 | `POST` | `/auth/login` | Identity Service | `LoginRequest {email, password}` | 200 `TokenResponse` + `Set-Cookie: refresh_token` | — | [SRS-FUN-02](./srs.md#srs-fun-02) |
+| API-REQ-03 | `POST` | `/auth/refresh` | Identity Service | — (cookie `refresh_token`) | 200 `TokenResponse` + `Set-Cookie: refresh_token` | refresh cookie | [SRS-FUN-03](./srs.md#srs-fun-03) |
+| API-REQ-04 | `GET` | `/catalog/courses` | Catalog Query Service | query: `category`, `tag`, `authorId`, `priceMin`, `priceMax`, `cursor`, `limit` | 200 `CoursePage` | — | [SRS-FUN-11](./srs.md#srs-fun-11) |
+| API-REQ-05 | `GET` | `/catalog/courses/{courseId}` | Catalog Query Service | path: `courseId` | 200 `CourseDetails` | — | [SRS-FUN-12](./srs.md#srs-fun-12) |
+| API-REQ-06 | `POST` | `/orders` | Order Service | header `Idempotency-Key`; `CreateOrderRequest {courseId}` | 201 / 200 `CreateOrderResponse` | JWT, роль `STUDENT` | [SRS-FUN-13…16](./srs.md#srs-fun-13) |
+| API-REQ-07 | `GET` | `/orders/{orderId}` | Order Service | path: `orderId` | 200 `Order` | JWT, власник | [SRS-FUN-13](./srs.md#srs-fun-13) |
+| API-REQ-08 | `POST` | `/webhooks/psp` | Order Service | headers `X-PSP-Signature`, `X-PSP-Timestamp`; `PspWebhookEvent` | 204 | HMAC-SHA256 | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
+| API-REQ-09 | `GET` | `/access/courses` | Access Service | query: `cursor`, `limit` | 200 `AccessGrantPage` | JWT | [SRS-FUN-24](./srs.md#srs-fun-24) |
+| API-REQ-10 | `POST` | `/access/courses/{courseId}/assets/{assetId}/download-url` | Access Service | path: `courseId`, `assetId` | 201 `DownloadUrl` | JWT + активний Access Grant | [SRS-FUN-23](./srs.md#srs-fun-23) |
+
+**Маршрутизація на API Gateway (Nginx `location`).** Gateway зіставляє префікс шляху з upstream-контейнером і не змінює тіло запиту:
+
+| `location` | Upstream | Маршрути |
+| :--- | :--- | :--- |
+| `/api/v1/auth/` | `identity-service:3000` | API-REQ-01…03 |
+| `/api/v1/catalog/` | `catalog-query-service:3000` | API-REQ-04, 05 |
+| `/api/v1/orders` | `order-service:3000` | API-REQ-06, 07 |
+| `= /api/v1/webhooks/psp` | `order-service:3000` | API-REQ-08 |
+| `/api/v1/access/` | `access-service:3000` | API-REQ-09, 10 |
+| інші шляхи `/api/` | — | 404 `application/problem+json` |
+
+Маршрути автора й адміністратора (Course Service, адмін-панель Outbox/DLQ, [SRS-FUN-06…09](./srs.md#srs-fun-06), [SRS-FUN-25](./srs.md#srs-fun-25), [SRS-FUN-26](./srs.md#srs-fun-26)) не входять до публічного контракту v1 і специфікуються окремим файлом `openapi-admin.yaml` на етапі реалізації.
+
+### 2.5.5. Потоки даних та політики периметра (Data Flows)
+
+| ID | Max Body Size | Rate Limiting | CORS | Пагінація | Контроль доступу до об'єкта (IDOR) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| API-REQ-01 | 4 KB | `auth`: 5 req/хв на IP | same-origin | — | — |
+| API-REQ-02 | 4 KB | `auth`: 5 req/хв на IP | same-origin | — | — |
+| API-REQ-03 | 1 KB | `api`: 20 req/s на IP | same-origin; cookie `SameSite=Strict` | — | Refresh token прив'язаний до користувача; повторне використання анулює сім'ю токенів |
+| API-REQ-04 | 1 KB | `api`: 20 req/s на IP | same-origin | курсорна, `limit` 1…50 (типово 20), `cursor` ≤ 200 символів | Публічні дані |
+| API-REQ-05 | 1 KB | `api`: 20 req/s на IP | same-origin | — | Публічні дані; лише курси зі статусом `PUBLISHED` |
+| API-REQ-06 | 1 KB | `api`: 20 req/s на IP | same-origin | — | `userId` береться з JWT, а не з тіла |
+| API-REQ-07 | 1 KB | `api`: 20 req/s на IP | same-origin | — | `WHERE id = :orderId AND user_id = :sub`; чуже замовлення → 404 |
+| API-REQ-08 | 64 KB | `psp`: allowlist IP-адрес PSP, 50 req/s | не застосовується (server-to-server) | — | Замовлення шукається за `sessionId`, який видав PSP |
+| API-REQ-09 | 1 KB | `api`: 20 req/s на IP | same-origin | курсорна, `limit` 1…50 (типово 20) | `WHERE user_id = :sub` |
+| API-REQ-10 | 1 KB | `api`: 20 req/s на IP | same-origin | — | Активний Access Grant `(sub, courseId)` і належність `assetId` курсу; інакше 403 / 404 |
+
+**Загальні правила.**
+
+- **Max Body Size.** Ліміт задає Nginx (`client_max_body_size` у кожному `location`); перевищення — HTTP 413 у форматі `application/problem+json` ще до передачі запиту в мікросервіс. Додатково `ValidationPipe` обмежує довжину полів (`maxLength`, `maxItems`). Завантаження файлів курсу (Course Service, `multipart/form-data`) має окремий ліміт 500 МБ і не входить до публічного контракту v1.
+- **Rate Limiting.** Nginx `limit_req` з алгоритмом «leaky bucket»: зона `api` — 20 req/s, `burst=40 nodelay`; зона `auth` — 5 req/хв, `burst=3`; зона `psp` — 50 req/s лише для IP-адрес PSP ([SRS-NFR-SEC-04](./srs.md#srs-nfr-sec-04)). Перевищення — HTTP 429 із заголовком `Retry-After`; успішні відповіді каталогу містять `RateLimit-Remaining`.
+- **CORS.** SPA і API мають один origin, тому крос-доменні запити не потрібні: Nginx не додає `Access-Control-Allow-Origin`, preflight-запити `OPTIONS` з чужого origin отримують 403. Для середовища розробки (`http://localhost:5173`) origin задається змінною `CORS_ALLOWED_ORIGINS`, без `*`.
+- **Пагінація.** Лише курсорна: `cursor` — непрозорий рядок base64url з парою `(ключ сортування, id)`, що відповідає позиції в ZSET Redis або індексу B-tree PostgreSQL. `OFFSET` не використовується, тому час відповіді не зростає з номером сторінки. `limit > 50` → 400.
+- **Таймаути.** `proxy_read_timeout`: 5 с для каталогу та доступу, 15 с для `/orders` (виклик PSP: 3 с × 3 спроби). Перевищення — 504.
+
+**Наскрізний потік даних сценарію купівлі** (сценарій UC-01, [2.6.3](#263-специфікація-uc-01-купити-курс)):
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor S as Студент (Web SPA)
+  participant GW as API Gateway (Nginx)
+  participant OS as Order Service
+  participant DB as order_db
+  participant PSP as PSP
+  participant K as Kafka
+  participant AS as Access Service
+
+  S->>GW: POST /api/v1/orders {courseId}, Idempotency-Key (≤ 1 KB)
+  GW->>OS: перевірка limit_req, client_max_body_size, X-Correlation-Id
+  OS->>DB: BEGIN, INSERT orders (PENDING), INSERT outbox (OrderCreated), COMMIT
+  OS->>PSP: створення checkout-сесії (timeout 3 с)
+  PSP-->>OS: sessionId, checkoutUrl
+  OS-->>S: 201 {orderId, status: PENDING, checkoutUrl}
+  S->>PSP: введення платіжних даних (redirect)
+  PSP->>GW: POST /api/v1/webhooks/psp (HMAC, ≤ 64 KB)
+  GW->>OS: allowlist IP PSP
+  OS->>DB: PENDING → PAID, INSERT outbox (PaymentConfirmed)
+  OS-->>PSP: 204
+  OS->>K: OutboxRelay: PaymentConfirmed (order.events)
+  K->>AS: PaymentConfirmed
+  AS->>AS: processed_events + INSERT access_grants
+  S->>GW: GET /api/v1/orders/{orderId} (опитування)
+  GW->>OS: перевірка власника
+  OS-->>S: 200 {status: PAID}
+```
+
+---
+
+## 2.6. Моделювання сценаріїв використання (Use Cases)
+
+### 2.6.1. Діаграма прецедентів
+
+Діаграму виконано в StarUML (UML 2.5). Вихідний файл моделі — [use-case-diagram.mdj](./diagrams/use-case-diagram.mdj).
+
+![Діаграма прецедентів платформи](./diagrams/use-case-diagram.png)
+
+**Нотація.** Первинні актори (ініціюють сценарій) розміщено ліворуч, вторинні (зовнішні системи та таймер) — праворуч. Прямокутник — межа системи. `«include»` — обов'язкова частина базового сценарію; `«extend»` — необов'язкове розширення в точці розширення; трикутна стрілка між акторами — узагальнення: Студент успадковує прецеденти Гостя, Автор — прецеденти Студента.
+
+### 2.6.2. Каталог прецедентів
+
+| ID | Прецедент | Актори | Зв'язки | Вимоги |
+| :--- | :--- | :--- | :--- | :--- |
+| UC-01 | Купити курс | Студент; PSP (через UC-14) | `«include»` UC-14 | [SRS-FUN-13…17](./srs.md#srs-fun-13), [SRS-FUN-27](./srs.md#srs-fun-27) |
+| UC-02 | Отримати матеріал курсу | Студент | `«include»` UC-15 | [SRS-FUN-23](./srs.md#srs-fun-23) |
+| UC-03 | Переглянути каталог курсів | Гість | — | [SRS-FUN-11](./srs.md#srs-fun-11) |
+| UC-04 | Переглянути картку курсу | Гість | `«extend»` UC-03 | [SRS-FUN-12](./srs.md#srs-fun-12) |
+| UC-05 | Зареєструватися | Гість | — | [SRS-FUN-01](./srs.md#srs-fun-01) |
+| UC-06 | Увійти в систему | Гість | — | [SRS-FUN-02](./srs.md#srs-fun-02), [SRS-FUN-03](./srs.md#srs-fun-03) |
+| UC-07 | Переглянути мої курси | Студент | — | [SRS-FUN-24](./srs.md#srs-fun-24) |
+| UC-08 | Створити або оновити курс | Автор | — | [SRS-FUN-07](./srs.md#srs-fun-07), [SRS-FUN-09](./srs.md#srs-fun-09) |
+| UC-09 | Завантажити матеріали курсу | Автор | `«extend»` UC-08 | [SRS-FUN-08](./srs.md#srs-fun-08) |
+| UC-10 | Змінити роль користувача | Адміністратор | — | [SRS-FUN-06](./srs.md#srs-fun-06) |
+| UC-11 | Переглянути стан Outbox і DLQ | Адміністратор | — | [SRS-FUN-25](./srs.md#srs-fun-25) |
+| UC-12 | Повторно опублікувати подію з DLQ | Адміністратор | `«extend»` UC-11 | [SRS-FUN-26](./srs.md#srs-fun-26) |
+| UC-13 | Анулювати прострочене замовлення | Планувальник (таймер) | — | [SRS-FUN-18](./srs.md#srs-fun-18) |
+| UC-14 | Оплатити через PSP | PSP | включається в UC-01 | [SRS-FUN-16](./srs.md#srs-fun-16), [SRS-FUN-17](./srs.md#srs-fun-17) |
+| UC-15 | Перевірити право доступу | — | включається в UC-02 | [SRS-FUN-23](./srs.md#srs-fun-23) |
+
+Анонімізація облікового запису ([SRS-FUN-05](./srs.md#srs-fun-05)) і проєкція каталогу ([SRS-FUN-10](./srs.md#srs-fun-10)) не мають окремих прецедентів: перша є службовою операцією Identity Service, друга — внутрішньою реакцією системи на UC-08.
+
+### 2.6.3. Специфікація UC-01 «Купити курс»
+
+| Поле | Значення |
+| :--- | :--- |
+| Первинний актор | Студент |
+| Вторинні актори | PSP (Hosted Checkout, вебхуки) |
+| Мета | Отримати постійний доступ до платного курсу |
+| Рівень | Цільовий сценарій користувача (user goal) |
+| Задіяні контейнери | Web SPA, API Gateway, Order Service, `order_db`, PSP, Kafka, Access Service, `access_db` |
+| Маршрути API | [API-REQ-06](#254-карта-інтерфейсних-маршрутів-топологія-api), API-REQ-07, API-REQ-08 |
+
+**Передумови (Preconditions).**
+
+- PRE-1. Студент автентифікований: має дійсний access token з роллю `STUDENT` (UC-06).
+- PRE-2. Курс має статус `PUBLISHED`, і його знімок ціни є в `order_db.course_snapshot`.
+- PRE-3. Студент не має активного Access Grant на курс і замовлення `PENDING` на цей курс.
+- PRE-4. PSP доступний у sandbox-режимі; секрет HMAC налаштовано.
+
+**Основний успішний сценарій (Happy Path).**
+
+| № | Дія актора | Реакція системи |
+| :--- | :--- | :--- |
+| 1 | Студент на картці курсу натискає «Купити». | Web SPA генерує `Idempotency-Key` (UUID), зберігає його в `sessionStorage` для цього курсу та надсилає `POST /api/v1/orders {courseId}`. |
+| 2 | — | API Gateway перевіряє ліміт 20 req/s, розмір тіла ≤ 1 KB і додає `X-Correlation-Id`. `JwtAuthGuard` перевіряє підпис RS256, `RolesGuard` — роль `STUDENT`. |
+| 3 | — | `ValidationPipe` перевіряє DTO. `CreateOrderHandler` читає ціну з `course_snapshot` і перевіряє, що в студента немає доступу та активного замовлення. |
+| 4 | — | В одній транзакції: `INSERT orders` (статус `PENDING`, ціна, `expires_at = now + 30 хв`, `client_request_id`), `INSERT order_status_history`, `INSERT outbox (OrderCreated)`; `COMMIT`. |
+| 5 | — | `PspPaymentAdapter` створює checkout-сесію (timeout 3 с), зберігає `psp_session_id` і повертає **201** `{id, status: PENDING, price, expiresAt, checkoutUrl}` із заголовком `Location`. |
+| 6 | Студента переадресовано на `checkoutUrl`; він вводить платіжні дані на сторінці PSP. | Дані картки не проходять через систему ([SRS-NFR-SEC-07](./srs.md#srs-nfr-sec-07)). |
+| 7 | PSP надсилає вебхук `payment.succeeded`. | `PspSignatureGuard` перевіряє HMAC-SHA256 і часову мітку (≤ 300 с). `ConfirmPaymentHandler` (алгоритм [А3](#2333-алгоритм-а3-обробка-вебхука-psp)) переводить замовлення `PENDING → PAID`, пише історію та `PaymentConfirmed` в Outbox; відповідь **204**. |
+| 8 | — | `OutboxRelay` публікує `PaymentConfirmed` у `order.events`. Access Service ідемпотентно створює Access Grant (алгоритм [А2](#2332-алгоритм-а2-idempotent-consumer-з-retry-та-dlq)). |
+| 9 | PSP повертає студента на сторінку SPA. | SPA кожні 2 с опитує `GET /api/v1/orders/{orderId}`; після відповіді **200** `{status: PAID}` показує курс у розділі «Мої курси» та видаляє `Idempotency-Key`. |
+
+**Постумови (Postconditions).**
+
+- POST-1. `orders.status = PAID`, заповнено `paid_at`, `psp_payment_id`; в `order_status_history` є переходи `→ PENDING` і `PENDING → PAID`.
+- POST-2. Події `OrderCreated` і `PaymentConfirmed` позначені `published_at` в Outbox.
+- POST-3. В `access_db.access_grants` є запис `ACTIVE` для пари (студент, курс); курс повертається маршрутом API-REQ-09 не пізніше ніж через 2 с після вебхука ([SRS-NFR-PERF-04](./srs.md#srs-nfr-perf-04)).
+- Мінімальні гарантії (за будь-якого результату): немає списання коштів без замовлення в системі; немає двох замовлень на один `Idempotency-Key`; номер картки ніде не зберігається.
+
+**Альтернативні потоки (Alternative Flows).**
+
+| ID | Умова | Старт | Кроки | Повернення |
+| :--- | :--- | :--- | :--- | :--- |
+| AF-01 | Повторний запит із тим самим `Idempotency-Key` (подвійне натискання, обрив мережі) | Крок 3 | 3a. Обробник знаходить замовлення за `UNIQUE (user_id, client_request_id)`. 3b. Нове замовлення не створюється; відповідь **200** з наявним замовленням і тим самим `checkoutUrl`. | Крок 6 |
+| AF-02 | Студент скасував оплату на сторінці PSP | Крок 6 | 6a. PSP повертає студента на `cancelUrl`; замовлення залишається `PENDING`. 6b. SPA показує «Оплату не завершено» і кнопку «Спробувати ще раз», яка надсилає запит з тим самим `Idempotency-Key` (AF-01). | Крок 6 |
+| AF-03 | Оплата надійшла після закінчення 30 хв (замовлення вже `EXPIRED` через UC-13) | Крок 7 | 7a. `ConfirmPaymentHandler` дозволяє перехід `EXPIRED → PAID` ([SRS-FUN-17](./srs.md#srs-fun-17)), бо кошти вже списано. 7b. Записується `PaymentConfirmed`. | Крок 8 |
+
+**Потоки винятків (Exception Flows).**
+
+| ID | Умова | Старт | Реакція системи | Відкат / компенсація |
+| :--- | :--- | :--- | :--- | :--- |
+| EF-01 | Access token прострочено | Крок 2 | **401**. SPA викликає `POST /auth/refresh` і повторює запит з тим самим ключем; якщо refresh недійсний — переадресація на вхід (UC-06). | Стан не змінювався. |
+| EF-02 | Курс уже куплено або є інше замовлення `PENDING` | Крок 3 | **409** `application/problem+json`; SPA пропонує перейти до «Мої курси». | Транзакція не відкривалась. |
+| EF-03 | Курс не знайдено або не опубліковано | Крок 3 | **404**. | Транзакція не відкривалась. |
+| EF-04 | Помилка БД під час транзакції | Крок 4 | **500** без деталей; помилка з `correlationId` у лозі. | `ROLLBACK`: замовлення та подія Outbox не зберігаються, PSP не викликається. Повтор з тим самим ключем безпечний. |
+| EF-05 | PSP недоступний або timeout після 2 повторів | Крок 5 | **502**; SPA пропонує повторити спробу. | Замовлення вже збережено з `psp_session_id = NULL`. Повтор з тим самим ключем (AF-01) повторно створює checkout-сесію; без повтору UC-13 переведе замовлення в `EXPIRED` через 30 хв. |
+| EF-06 | PSP відхилив платіж (`payment.failed`) | Крок 7 | `PENDING → PAYMENT_FAILED` ([SRS-FUN-27](./srs.md#srs-fun-27)); **204**. SPA показує «Оплату відхилено» і дозволяє нове замовлення з новим ключем. | Доступ не видається; подія `PaymentConfirmed` не створюється. |
+| EF-07 | Невірний підпис або часова мітка старша за 300 с | Крок 7 | **401**; запис в аудит-лог. | Стан замовлення не змінюється; PSP повторює доставку. |
+| EF-08 | Сума або валюта у вебхуку не збігається із замовленням | Крок 7 | Статус не змінюється; запис `AMOUNT_MISMATCH` в історії, алерт адміністратору; **204**. | Ручне повернення коштів через PSP. |
+| EF-09 | Kafka недоступна | Крок 8 | Замовлення `PAID`, подія чекає в Outbox; SPA показує «Оплату отримано, доступ буде надано найближчим часом». | Компенсація не потрібна: `OutboxRelay` опублікує подію після відновлення брокера ([SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01)). |
+
+### 2.6.4. Специфікація UC-02 «Отримати матеріал курсу»
+
+| Поле | Значення |
+| :--- | :--- |
+| Первинний актор | Студент |
+| Мета | Відкрити або завантажити файл уроку придбаного курсу |
+| Задіяні контейнери | Web SPA, API Gateway, Catalog Query Service, Access Service, `access_db`, MinIO |
+| Маршрути API | API-REQ-09, API-REQ-05, API-REQ-10 |
+
+**Передумови.**
+
+- PRE-1. Студент автентифікований (UC-06).
+- PRE-2. В `access_db.access_grants` є запис `ACTIVE` для пари (студент, курс) — результат UC-01.
+- PRE-3. `asset_snapshot` містить файл уроку з `object_key` (отримано з події `CourseUpserted`).
+
+**Основний успішний сценарій.**
+
+| № | Дія актора | Реакція системи |
+| :--- | :--- | :--- |
+| 1 | Студент відкриває розділ «Мої курси». | `GET /api/v1/access/courses?limit=20`: Access Service повертає **200** `AccessGrantPage`, вибраний за `user_id = sub`. |
+| 2 | Студент обирає курс. | SPA отримує структуру уроків через `GET /api/v1/catalog/courses/{courseId}` (**200** `CourseDetails`). |
+| 3 | Студент натискає «Відкрити матеріал» уроку. | SPA надсилає `POST /api/v1/access/courses/{courseId}/assets/{assetId}/download-url`. |
+| 4 | — | Gateway перевіряє ліміт; `JwtAuthGuard` — токен; `ValidationPipe` — формат UUID обох параметрів. |
+| 5 | — | `«include»` UC-15: Access Service перевіряє активний Access Grant `(sub, courseId)` і належність `assetId` курсу в `asset_snapshot`. |
+| 6 | — | Генерує presigned URL `GET` (підпис S3 V4, строк 900 с) для `object_key`, пише подію в аудит-лог і повертає **201** `{url, expiresAt}`. |
+| 7 | Браузер відкриває файл за посиланням. | MinIO перевіряє підпис і строк дії та віддає файл напряму, без навантаження на мікросервіси. |
+
+**Постумови.**
+
+- POST-1. Студент отримав файл; посилання дійсне 15 хв ([SRS-FUN-23](./srs.md#srs-fun-23)).
+- POST-2. В аудит-лозі є запис про видачу посилання (`userId`, `courseId`, `assetId`, `correlationId`).
+- POST-3. Стан бізнес-даних не змінено (операція лише читає `access_db`).
+
+**Альтернативні потоки.**
+
+| ID | Умова | Старт | Кроки | Повернення |
+| :--- | :--- | :--- | :--- | :--- |
+| AF-01 | Курсів більше, ніж уміщує сторінка | Крок 1 | 1a. Відповідь містить `nextCursor`. 1b. SPA під час прокручування запитує наступну сторінку з `cursor`. | Крок 2 |
+| AF-02 | Курс щойно оплачено, Access Grant ще не створено | Крок 1 | 1a. Курсу немає в переліку, але останнє замовлення має статус `PAID`. 1b. SPA показує «Доступ надається» і повторює запит через 2 с. | Крок 1 |
+| AF-03 | Строк дії посилання минув до завантаження | Крок 7 | 7a. MinIO повертає 403 `Request has expired`. 7b. SPA автоматично запитує нове посилання. | Крок 3 |
+
+**Потоки винятків.**
+
+| ID | Умова | Старт | Реакція системи | Відкат / компенсація |
+| :--- | :--- | :--- | :--- | :--- |
+| EF-01 | Access token недійсний | Крок 4 | **401**; SPA виконує refresh і повторює запит. | Стан не змінювався. |
+| EF-02 | Немає активного Access Grant (не куплено або `REVOKED`) | Крок 5 | **403** `application/problem+json`; запис в аудит-лог. | Посилання не генерується. |
+| EF-03 | Файл не належить курсу або не існує | Крок 5 | **404**. | Посилання не генерується. |
+| EF-04 | Перевищено ліміт запитів | Крок 4 | **429** з `Retry-After`; SPA повторює запит після паузи. | Стан не змінювався. |
+| EF-05 | MinIO недоступний | Крок 7 | Підпис URL формується локально, тому крок 6 успішний; на кроці 7 браузер отримує помилку, SPA показує «Сховище тимчасово недоступне». | Не потрібен: операція не змінює даних. |
+
+---
+
+## 2.7. Проєктування та моделювання баз даних
+
+Шар збереження даних спроєктовано за принципом **database-per-service** ([C4 Level 2](#diagram-level2)). Кожен мікросервіс володіє власною базою; зовнішні ключі (FK) існують лише всередині однієї бази. Зв'язки між сутностями різних мікросервісів реалізовано **логічними посиланнями за UUID** без FK. Узгодженість між базами забезпечують доменні події Kafka ([ADR-001](./adr/0001-choice-of-technology.md)).
+
+**Загальні правила моделі даних (PostgreSQL 16):**
+
+| Правило | Рішення | Обґрунтування |
+| :--- | :--- | :--- |
+| Первинні ключі | `uuid` (UUIDv7, генерується застосунком) | Глобальна унікальність між мікросервісами; UUIDv7 впорядкований за часом, тому вставки в B-tree індекс не фрагментують його, на відміну від UUIDv4. |
+| Грошові суми | `integer` у мінімальних одиницях (`*_minor`) + `char(3)` валюта | Виключає похибки `float`; узгоджено з полем `amountMinor` API. |
+| Дата й час | `timestamptz` (UTC) | Однозначне порівняння строків дії (`expires_at`, TTL JWT). |
+| Перелічення | типи `ENUM` PostgreSQL | Обмеження допустимих станів на рівні БД. |
+| Конкурентні зміни | поле `version` (optimistic locking) | Захист від втрачених оновлень при паралельних запитах. |
+| Технічні поля | `created_at`, `updated_at`; `deleted_at` лише для `courses` | Аудит змін; soft delete для курсів, на які посилаються замовлення. |
+
+### 2.7.1. identity_db (Identity Service)
+
+```mermaid
+erDiagram
+  USERS ||--o{ REFRESH_TOKENS : "має сесії"
+  USERS {
+    uuid id PK "UUIDv7"
+    varchar(254) email UK "lower(email), UNIQUE"
+    varchar(255) password_hash "Argon2id"
+    varchar(100) display_name
+    user_role role "ENUM: STUDENT, AUTHOR, ADMIN"
+    user_status status "ENUM: ACTIVE, BLOCKED, ANONYMIZED"
+    timestamptz created_at
+    timestamptz updated_at
+    timestamptz anonymized_at "NULL, GDPR"
+    int version "optimistic lock"
+  }
+  REFRESH_TOKENS {
+    uuid id PK
+    uuid user_id FK "ON DELETE CASCADE"
+    char(64) token_hash UK "SHA-256 hex"
+    uuid family_id "ланцюжок ротації"
+    timestamptz expires_at
+    timestamptz revoked_at "NULL"
+    timestamptz created_at
+  }
+```
+
+| Поле | Тип | Обмеження | Опис |
+| :--- | :--- | :--- | :--- |
+| `users.id` | uuid | PK | Ідентифікатор користувача; передається в JWT як `sub`. |
+| `users.email` | varchar(254) | UNIQUE (`lower(email)`), NOT NULL | Логін; після анонімізації замінюється на `anonymized+<id>@invalid`. |
+| `users.password_hash` | varchar(255) | NOT NULL | Хеш Argon2id ([SRS-NFR-SEC-03](./srs.md#srs-nfr-sec-03)). |
+| `users.role` | user_role | NOT NULL, DEFAULT `STUDENT` | RBAC ([SRS-FUN-04](./srs.md#srs-fun-04)). |
+| `users.status` | user_status | NOT NULL | `ANONYMIZED` після запиту GDPR ([SRS-FUN-05](./srs.md#srs-fun-05)). |
+| `users.version` | int | NOT NULL, DEFAULT 0 | Optimistic locking. |
+| `refresh_tokens.token_hash` | char(64) | UNIQUE | SHA-256 токена; відкритий токен не зберігається. |
+| `refresh_tokens.family_id` | uuid | NOT NULL, INDEX | Ланцюжок ротації: повторне використання відкликаного токена анулює всю сім'ю ([SRS-FUN-03](./srs.md#srs-fun-03)). |
+| `refresh_tokens.expires_at`, `revoked_at` | timestamptz | `revoked_at` NULL | TTL 7 діб ([SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02)). |
+
+### 2.7.2. course_db (Course Service — Command side)
+
+```mermaid
+erDiagram
+  CATEGORIES ||--o{ COURSES : "класифікує"
+  COURSES ||--|{ LESSONS : "містить"
+  LESSONS ||--o{ COURSE_ASSETS : "має файли"
+  COURSES ||--o{ COURSE_TAGS : ""
+  TAGS ||--o{ COURSE_TAGS : ""
+  COURSES {
+    uuid id PK
+    uuid author_id "логічне посилання на identity.users"
+    smallint category_id FK
+    varchar(200) title
+    text description
+    int price_minor "копійки, CHECK >= 0"
+    char(3) currency "ISO 4217"
+    course_status status "ENUM: DRAFT, PUBLISHED, ARCHIVED"
+    timestamptz published_at "NULL"
+    timestamptz created_at
+    timestamptz updated_at
+    timestamptz deleted_at "NULL, soft delete"
+    int version "optimistic lock, версія події"
+  }
+  CATEGORIES {
+    smallint id PK
+    varchar(50) slug UK
+    varchar(100) name
+  }
+  TAGS {
+    int id PK
+    varchar(50) slug UK
+  }
+  COURSE_TAGS {
+    uuid course_id PK, FK
+    int tag_id PK, FK
+  }
+  LESSONS {
+    uuid id PK
+    uuid course_id FK
+    smallint position "UNIQUE(course_id, position)"
+    varchar(200) title
+    timestamptz created_at
+  }
+  COURSE_ASSETS {
+    uuid id PK
+    uuid lesson_id FK
+    varchar(512) object_key UK "ключ у MinIO"
+    varchar(100) content_type
+    bigint size_bytes
+    char(64) checksum_sha256
+    timestamptz created_at
+  }
+  OUTBOX {
+    uuid id PK "eventId"
+    varchar(50) aggregate_type
+    uuid aggregate_id "ключ партиції Kafka"
+    varchar(100) event_type
+    jsonb payload
+    jsonb headers "correlationId"
+    timestamptz created_at
+    timestamptz published_at "NULL"
+    smallint attempts
+    timestamptz next_attempt_at
+  }
+```
+
+| Поле | Тип | Обмеження | Опис |
+| :--- | :--- | :--- | :--- |
+| `courses.author_id` | uuid | NOT NULL, INDEX | Логічне посилання на `identity_db.users.id`. |
+| `courses.category_id` | smallint | FK → `categories.id` | Нормалізований довідник замість рядка (3NF). |
+| `courses.price_minor` | int | CHECK (`price_minor` ≥ 0) | Ціна в копійках. |
+| `courses.status` | course_status | NOT NULL | У каталог потрапляють лише `PUBLISHED`. |
+| `courses.deleted_at` | timestamptz | NULL | Soft delete. |
+| `courses.version` | int | NOT NULL | Збільшується при кожній зміні; передається в `CourseUpserted.version`. |
+| `course_tags` | (uuid, int) | PK (`course_id`, `tag_id`) | Зв'язок M:N курсів і тегів. |
+| `lessons.position` | smallint | UNIQUE (`course_id`, `position`) | Порядок уроків. |
+| `course_assets.object_key` | varchar(512) | UNIQUE | Ключ об'єкта в MinIO ([SRS-FUN-08](./srs.md#srs-fun-08)). |
+| `outbox.*` | — | INDEX (`published_at`, `next_attempt_at`) WHERE `published_at` IS NULL | Transactional Outbox; структура ідентична в `order_db`. |
+
+### 2.7.3. order_db (Order Service — Command side)
+
+```mermaid
+erDiagram
+  ORDERS ||--|{ ORDER_STATUS_HISTORY : "журнал переходів"
+  COURSE_SNAPSHOT ||--o{ ORDERS : "ціна на момент покупки"
+  ORDERS {
+    uuid id PK
+    uuid user_id "логічне посилання на identity.users"
+    uuid course_id FK
+    uuid client_request_id "Idempotency-Key, UNIQUE(user_id, client_request_id)"
+    order_status status "ENUM: PENDING, PAID, EXPIRED, PAYMENT_FAILED"
+    int amount_minor "CHECK >= 0"
+    char(3) currency
+    varchar(255) psp_session_id UK "NULL"
+    varchar(255) psp_payment_id "NULL"
+    timestamptz expires_at "created_at + 30 хв"
+    timestamptz paid_at "NULL"
+    timestamptz created_at
+    timestamptz updated_at
+    int version "optimistic lock"
+  }
+  ORDER_STATUS_HISTORY {
+    bigint id PK "IDENTITY"
+    uuid order_id FK
+    order_status from_status "NULL для першого запису"
+    order_status to_status
+    varchar(50) reason "CREATED, PSP_WEBHOOK, TTL, AMOUNT_MISMATCH"
+    timestamptz changed_at
+  }
+  COURSE_SNAPSHOT {
+    uuid course_id PK "з події CourseUpserted"
+    varchar(200) title
+    int price_minor
+    char(3) currency
+    boolean is_published
+    int source_version "версія події, захист від застарілих"
+    timestamptz updated_at
+  }
+  PSP_WEBHOOK_EVENTS {
+    varchar(255) event_id PK "ідентифікатор події PSP"
+    varchar(50) event_type
+    timestamptz received_at
+  }
+  OUTBOX {
+    uuid id PK "eventId"
+    varchar(50) aggregate_type
+    uuid aggregate_id "ключ партиції = orderId"
+    varchar(100) event_type "OrderCreated, PaymentConfirmed"
+    jsonb payload
+    jsonb headers
+    timestamptz created_at
+    timestamptz published_at "NULL"
+    smallint attempts
+    timestamptz next_attempt_at
+  }
+```
+
+| Поле | Тип | Обмеження | Опис |
+| :--- | :--- | :--- | :--- |
+| `orders.user_id` | uuid | NOT NULL | Логічне посилання на `identity_db.users.id` (з JWT). |
+| `orders.course_id` | uuid | FK → `course_snapshot.course_id` | Знімок курсу в межах тієї самої БД. |
+| `orders.client_request_id` | uuid | UNIQUE (`user_id`, `client_request_id`) | Значення заголовка `Idempotency-Key`. |
+| `orders.status` | order_status | NOT NULL | `PENDING`, `PAID`, `EXPIRED`, `PAYMENT_FAILED`. |
+| `orders.amount_minor`, `currency` | int, char(3) | CHECK ≥ 0 | Ціна на момент покупки. Навмисна копія з `course_snapshot`, а не надлишковість: ціна курсу може змінитися після покупки. |
+| `orders.psp_session_id` | varchar(255) | UNIQUE, NULL | Пошук замовлення у вебхуку ([А3](#2333-алгоритм-а3-обробка-вебхука-psp)). |
+| `orders.expires_at` | timestamptz | NOT NULL | `created_at` + 30 хв ([SRS-FUN-18](./srs.md#srs-fun-18)). |
+| — | — | UNIQUE (`user_id`, `course_id`) WHERE `status` = `'PENDING'` | Частковий індекс: не більше одного активного замовлення на курс ([SRS-FUN-14](./srs.md#srs-fun-14)). |
+| `order_status_history` | — | FK → `orders.id` | Аудит-лог переходів станів. |
+| `course_snapshot.source_version` | int | NOT NULL | Подія з меншою версією ігнорується (захист від застарілих подій). |
+| `psp_webhook_events.event_id` | varchar(255) | PK | Ідемпотентність вебхука PSP. |
+
+### 2.7.4. access_db (Access Service)
+
+```mermaid
+erDiagram
+  ASSET_SNAPSHOT }o--|| ACCESS_GRANTS : "course_id (логічний зв'язок)"
+  ACCESS_GRANTS {
+    uuid id PK
+    uuid user_id "логічне посилання"
+    uuid course_id "логічне посилання"
+    uuid order_id UK "одне замовлення - один доступ"
+    grant_status status "ENUM: ACTIVE, REVOKED"
+    timestamptz granted_at
+    timestamptz revoked_at "NULL"
+    int version
+  }
+  PROCESSED_EVENTS {
+    uuid event_id PK "Idempotent Consumer"
+    varchar(100) event_type
+    timestamptz processed_at
+  }
+  ASSET_SNAPSHOT {
+    uuid asset_id PK "з події CourseUpserted"
+    uuid course_id "індекс"
+    varchar(512) object_key
+    varchar(100) content_type
+    int source_version
+  }
+```
+
+| Поле | Тип | Обмеження | Опис |
+| :--- | :--- | :--- | :--- |
+| `access_grants.order_id` | uuid | UNIQUE | Одне оплачене замовлення — один доступ. |
+| — | — | UNIQUE (`user_id`, `course_id`) | Повторна купівля курсу не створює другого доступу. |
+| `access_grants.status` | grant_status | NOT NULL | `ACTIVE`, `REVOKED`. |
+| `processed_events.event_id` | uuid | PK | Idempotent Consumer ([SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02)). |
+| `asset_snapshot.object_key` | varchar(512) | NOT NULL | Знімок файлів курсу з `CourseUpserted` для генерації presigned URL без виклику Course Service. |
+
+### 2.7.5. catalog_read_model (Redis 7, Catalog Query Service)
+
+Read-модель денормалізована під запити каталогу ([SRS-FUN-11](./srs.md#srs-fun-11), [SRS-FUN-12](./srs.md#srs-fun-12)): картка курсу зберігається як HASH, фасетні фільтри — як ZSET-індекси. Запит із кількома фільтрами виконується через `ZINTERSTORE` у тимчасовий ключ (TTL 30 с) і `ZRANGE … BYSCORE LIMIT`.
+
+```mermaid
+classDiagram
+  direction LR
+  class CourseHash {
+    <<HASH course:«courseId»>>
+    +string id
+    +string title
+    +string authorId
+    +string category
+    +string tags  JSON array
+    +int priceMinor
+    +string currency
+    +string publishedAt  ISO 8601
+    +int version
+  }
+  class CategoryIndex {
+    <<ZSET idx:category:«slug»>>
+    +member courseId
+    +score publishedAt epoch ms
+  }
+  class TagIndex {
+    <<ZSET idx:tag:«slug»>>
+    +member courseId
+    +score publishedAt epoch ms
+  }
+  class AuthorIndex {
+    <<ZSET idx:author:«authorId»>>
+    +member courseId
+    +score publishedAt epoch ms
+  }
+  class PriceIndex {
+    <<ZSET idx:price>>
+    +member courseId
+    +score priceMinor
+  }
+  class PublishedIndex {
+    <<ZSET idx:published>>
+    +member courseId
+    +score publishedAt epoch ms
+  }
+  CategoryIndex ..> CourseHash : courseId
+  TagIndex ..> CourseHash : courseId
+  AuthorIndex ..> CourseHash : courseId
+  PriceIndex ..> CourseHash : courseId
+  PublishedIndex ..> CourseHash : courseId
+```
+
+| Ключ | Тип Redis | Вміст | Оновлення |
+| :--- | :--- | :--- | :--- |
+| `course:<courseId>` | HASH | Поля картки курсу, `version` | `HSET` при `CourseUpserted`, якщо `event.version` > `version` |
+| `idx:category:<slug>`, `idx:tag:<slug>`, `idx:author:<authorId>` | ZSET | `courseId`, score = `publishedAt` | `ZADD` / `ZREM` при зміні категорії, тегів або статусу |
+| `idx:price` | ZSET | `courseId`, score = `priceMinor` | Фільтр `priceMin` / `priceMax` через `BYSCORE` |
+| `idx:published` | ZSET | `courseId`, score = `publishedAt` | Сортування та курсорна пагінація |
+
+### 2.7.6. План індексування
+
+| БД | Індекс | Тип | Запит / вимога |
+| :--- | :--- | :--- | :--- |
+| identity_db | `UNIQUE (lower(email))` | B-tree (expression) | Логін без урахування регістру |
+| identity_db | `refresh_tokens (token_hash)` UNIQUE, `(family_id)` | B-tree | Ротація та відкликання сім'ї токенів |
+| course_db | `courses (author_id)`, `(status, published_at)` | B-tree | Список курсів автора; вибірка опублікованих |
+| course_db, order_db | `outbox (next_attempt_at) WHERE published_at IS NULL` | B-tree, partial | Вибірка Outbox Relay без сканування опублікованих записів ([А1](#2331-алгоритм-а1-outbox-relay)) |
+| order_db | `orders (user_id, course_id) WHERE status = 'PENDING'` UNIQUE | B-tree, partial | [SRS-FUN-14](./srs.md#srs-fun-14) |
+| order_db | `orders (status, expires_at) WHERE status = 'PENDING'` | B-tree, partial | `ExpireOrdersJob` ([SRS-FUN-18](./srs.md#srs-fun-18)) |
+| order_db | `orders (psp_session_id)` UNIQUE | B-tree | Пошук замовлення у вебхуку ([А3](#2333-алгоритм-а3-обробка-вебхука-psp)) |
+| access_db | `access_grants (user_id, course_id)` UNIQUE | B-tree | Перевірка доступу перед видачею URL ([SRS-FUN-23](./srs.md#srs-fun-23)) |
+| access_db | `asset_snapshot (course_id)` | B-tree | Перелік файлів курсу |
+
+GIN та векторні індекси (HNSW) не застосовуються: повнотекстовий і семантичний пошук не входять до вимог SRS, фасетні фільтри обслуговуються Redis.
+
+---
+
+## 2.8. Інтеграційний аудит, верифікація та трасування
+
+Проведено наскрізну перевірку узгодженості артефактів: моделі даних ([2.7](#27-проєктування-та-моделювання-баз-даних)), API-контракту ([2.5](#25-специфікація-міжсервісних-контрактів-api), [openapi.yaml](./api/openapi.yaml)), алгоритмів ([2.3.3](#233-алгоритми-критичних-вузлів)), моделі безпеки ([2.4](#24-безпека-застосунку-appsec)) та сценаріїв використання ([2.6](#26-моделювання-сценаріїв-використання-use-cases)). Розбіжності 1–6 виявлено під час проєктування даних і алгоритмів, 7–10 — під час консолідації розділу.
+
+### 2.8.1. Виявлені та усунені розбіжності
 
 | № | Тип | Розбіжність | Виправлення |
 | :--- | :--- | :--- | :--- |
@@ -911,8 +1356,12 @@ graph TD
 | 4 | API → Data / Architecture | `POST …/download-url` потребує `object_key` файлу, але `access_db` не містила даних про файли, а Access Service не споживав `course.events`. | Додано `asset_snapshot`; Access Service підписано на `course.events` (оновлено [C4 Level 2](#diagram-level2)); `CourseUpserted.assets[]` додано в контракт подій. |
 | 5 | API → Data | Чернетка API передавала ціну як `price: number` (float), у БД — `int` у копійках. | Введено схему `Money { amountMinor: int32, currency }`. |
 | 6 | Logic → Data | А1 вибирає записи за `next_attempt_at` і змінює `attempts`; у таблиці `outbox` цих полів не було. | Додано `outbox.attempts`, `outbox.next_attempt_at` і частковий індекс. |
+| 7 | Use Case → API | UC-05 «Зареєструватися», UC-06 «Увійти в систему» та ліміт входів [SRS-NFR-SEC-04](./srs.md#srs-nfr-sec-04) не мали маршрутів у контракті. | Додано API-REQ-01…03 (`/auth/register`, `/auth/login`, `/auth/refresh`), схеми `RegisterRequest`, `LoginRequest`, `TokenResponse`, `UserProfile` і схему безпеки `refreshCookie`. |
+| 8 | Security → API | Rate Limiting Gateway діє на всі маршрути, але 429 було задокументовано лише для 4 із 7 операцій; ліміт розміру тіла не мав коду відповіді. | Відповідь 429 з `Retry-After` додано до всіх операцій, 413 `PayloadTooLarge` — до всіх `POST` із тілом. |
+| 9 | Security (IDOR) → API | `GET /orders/{orderId}` повертав 403 для чужого замовлення, тобто підтверджував його існування. | Чуже замовлення → 404; 403 — лише для недостатньої ролі ([2.4.3](#243-авторизація-rbac-та-захист-від-idor)). |
+| 10 | Architecture → API | Gateway приймає вебхук лише з IP-адрес PSP, але відповідь 403 не була описана в контракті. | До `POST /webhooks/psp` додано 403; IP-allowlist задокументовано в [2.5.5](#255-потоки-даних-та-політики-периметра-data-flows). |
 
-### 2.7.2. Матриця перехресної відповідності
+### 2.8.2. Матриця перехресної відповідності
 
 | Сутність / атрибут | БД | API | Алгоритм |
 | :--- | :--- | :--- | :--- |
@@ -924,7 +1373,7 @@ graph TD
 | Ідемпотентність події | `processed_events.event_id` = `outbox.id` | конверт події `eventId` | А1 → А2, крок 5 |
 | Доступ до файлу | `access_grants`, `asset_snapshot` | `download-url`, 403 без доступу | — |
 
-### 2.7.3. Production Readiness Report
+### 2.8.3. Production Readiness Report
 
 | Перевірка | Результат |
 | :--- | :--- |
@@ -936,26 +1385,46 @@ graph TD
 | Між БД різних мікросервісів немає FK і прямих запитів | Пройдено |
 | `openapi.yaml`: YAML валідний, усі `$ref` розв'язуються, path-параметри оголошено | Пройдено (автоматична перевірка скриптом) |
 | Діаграми Mermaid компілюються без помилок | Пройдено (`mmdc`, Mermaid 11) |
+| Карта маршрутів API-REQ-01…10 збігається з `openapi.yaml` (метод, шлях, тіло, успішний код) | Пройдено (автоматична перевірка скриптом) |
+| Кожен крок Happy Path UC-01, UC-02 спирається на маршрут API, компонент і таблицю БД | Пройдено |
+| Кожна категорія OWASP Top 10:2021 має щонайменше один захід | Пройдено ([2.4.9](#249-відповідність-owasp-top-102021)) |
+| Markdown-документація проходить `markdownlint` | Пройдено (GitHub Actions `docs-linter`) |
 
-**Висновок.** Критичних блокерів (showstoppers) не виявлено; специфікації Розділу 2 узгоджені та готові до реалізації в Розділі 3. Залишкові ризики, винесені на етап реалізації: вибір конкретного PSP і перевірка формату його підпису; навантажувальна перевірка `ZINTERSTORE` для комбінованих фільтрів каталогу при 600 RPS ([SRS-NFR-PERF-02](./srs.md#srs-nfr-perf-02)).
+**Висновок.** Критичних блокерів (showstoppers) не виявлено; специфікації Розділу 2 узгоджені та готові до реалізації в Розділі 3. Залишкові ризики, винесені на етап реалізації: вибір конкретного PSP і перевірка формату його підпису; навантажувальна перевірка `ZINTERSTORE` для комбінованих фільтрів каталогу при 600 RPS ([SRS-NFR-PERF-02](./srs.md#srs-nfr-perf-02)); специфікація адміністративного API та API автора (`openapi-admin.yaml`); відмовостійкість Kafka з одним брокером у середовищі [SRS-NFR-ENV-01](./srs.md#srs-nfr-env-01).
 
----
+### 2.8.4. Матриця трасування «Вимога → Архітектурний елемент»
 
-## 2.8. Матриця трасування «Вимога → Архітектурний елемент»
-
-| Вимога | Контейнер (Level 2) | Компонент (Level 3) | Рішення |
+| Вимога | Контейнер (Level 2) | Компонент (Level 3), маршрут, прецедент | Рішення |
 | :--- | :--- | :--- | :--- |
+| [SRS-FUN-01](./srs.md#srs-fun-01)…[SRS-FUN-03](./srs.md#srs-fun-03) | Identity Service, identity_db | API-REQ-01…03; UC-05, UC-06 | — |
 | [SRS-FUN-04](./srs.md#srs-fun-04) | Identity Service, усі сервіси | JwtAuthGuard + RolesGuard | — |
 | [SRS-FUN-10](./srs.md#srs-fun-10) | Catalog Query Service, Redis, Kafka | — | [ADR-001](./adr/0001-choice-of-technology.md) |
-| [SRS-FUN-13](./srs.md#srs-fun-13) | Order Service | CreateOrderHandler, Order Aggregate | — |
+| [SRS-FUN-13](./srs.md#srs-fun-13) | Order Service | CreateOrderHandler, Order Aggregate; API-REQ-06; UC-01 | — |
 | [SRS-FUN-14](./srs.md#srs-fun-14) | Order Service | CreateOrderHandler, GlobalExceptionFilter | — |
 | [SRS-FUN-15](./srs.md#srs-fun-15) | Order Service, PostgreSQL | TypeOrmUnitOfWork | [ADR-001](./adr/0001-choice-of-technology.md) |
 | [SRS-FUN-16](./srs.md#srs-fun-16) | Order Service, PSP | PspPaymentAdapter | — |
-| [SRS-FUN-17](./srs.md#srs-fun-17) | Order Service | PaymentWebhookController, PspSignatureGuard, ConfirmPaymentHandler | — |
-| [SRS-FUN-18](./srs.md#srs-fun-18) | Order Service | ExpireOrdersJob | — |
+| [SRS-FUN-17](./srs.md#srs-fun-17) | Order Service | PaymentWebhookController, PspSignatureGuard, ConfirmPaymentHandler; API-REQ-08; UC-14 | — |
+| [SRS-FUN-18](./srs.md#srs-fun-18) | Order Service | ExpireOrdersJob; UC-13 | — |
 | [SRS-FUN-19](./srs.md#srs-fun-19) | Order Service, Kafka | OutboxRelay, KafkaProducerAdapter | [ADR-001](./adr/0001-choice-of-technology.md) |
 | [SRS-FUN-22](./srs.md#srs-fun-22) | Access Service, access_db | — | [ADR-001](./adr/0001-choice-of-technology.md) |
-| [SRS-NFR-SEC-04](./srs.md#srs-nfr-sec-04) | API Gateway | — | — |
+| [SRS-FUN-23](./srs.md#srs-fun-23) | Access Service, MinIO | API-REQ-10; UC-02, UC-15 | — |
+| [SRS-NFR-SEC-03](./srs.md#srs-nfr-sec-03) | Identity Service | Argon2id ([2.4.2](#242-автентифікація-та-керування-сесіями)) | — |
+| [SRS-NFR-SEC-04](./srs.md#srs-nfr-sec-04) | API Gateway | Зони `limit_req` `api`, `auth`, `psp` ([2.5.5](#255-потоки-даних-та-політики-периметра-data-flows)) | — |
 | [SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05) | Order Service | PspSignatureGuard | — |
-| [SRS-NFR-SEC-06](./srs.md#srs-nfr-sec-06) | Усі бекенд-сервіси | ValidationPipe | — |
+| [SRS-NFR-SEC-06](./srs.md#srs-nfr-sec-06) | Усі бекенд-сервіси | ValidationPipe, DTO без службових полів (Mass Assignment) | — |
+| [SRS-NFR-SEC-08](./srs.md#srs-nfr-sec-08) | CI (GitHub Actions) | Trivy, Dependabot ([2.4.8](#248-безпека-ланцюга-постачання)) | — |
+| [SRS-NFR-SEC-09](./srs.md#srs-nfr-sec-09) | Усі бекенд-сервіси | Аудит-лог, Pino `redact` ([2.4.7](#247-аудит-логування)) | — |
 | [SRS-NFR-OBS-02](./srs.md#srs-nfr-obs-02) | API Gateway, усі сервіси | CorrelationId & Metrics Interceptor | — |
+
+---
+
+## Висновки до розділу 2
+
+1. На основі драйверів SRS (асиметричне навантаження 80/20, p95 ≤ 120 мс для читання, 0 втрачених подій, ізоляція відмов) обґрунтовано гібридний архітектурний стиль: мікросервіси за bounded contexts, асинхронна взаємодія через Apache Kafka та CQRS із read-моделлю в Redis. Порівняння з модульним монолітом і синхронними мікросервісами дало 14 балів проти 12 і 10. Ризики стилю (Kafka як єдина точка відмови, eventual consistency, обмеження одного хоста) компенсовано Transactional Outbox, ідемпотентними консюмерами та бюджетом ресурсів ≈ 7 ГБ із 16 ГБ.
+2. Архітектуру описано за моделлю C4 на трьох рівнях: контекст (3 актори, PSP), контейнери (5 незалежних мікросервісів із власними БД, API Gateway, Kafka, MinIO, засоби моніторингу) і компонентна структура Order Service за Clean Architecture з однонаправленими залежностями Inbound → Core ← Outbound.
+3. Для трьох критичних вузлів (Outbox Relay, Idempotent Consumer з Retry і DLQ, обробка вебхука PSP) розроблено алгоритми з обмеженими циклами та обробкою відмов БД і зовнішніх систем.
+4. Спроєктовано модель безпеки за OWASP Top 10:2021: Argon2id, JWT RS256 із ротацією refresh token, RBAC Guards із фільтром за власником проти IDOR, захист від Mass Assignment через DTO і `ValidationPipe`, обмеження частоти та розміру запитів, аудит-лог і контроль вразливостей Trivy і Dependabot.
+5. Зовнішній контракт специфіковано в OpenAPI 3.0.3: 10 маршрутів API-REQ-01…10 з однозначним відображенням на контейнери, лімітами тіла запиту, політиками CORS, курсорною пагінацією та кодами помилок RFC 9457.
+6. Побудовано діаграму прецедентів (15 прецедентів, 6 акторів) і детальні специфікації UC-01 «Купити курс» та UC-02 «Отримати матеріал курсу» з передумовами, постумовами, 6 альтернативними потоками і 14 потоками винятків із задокументованими відкатами.
+7. Спроєктовано 4 реляційні бази PostgreSQL і read-модель Redis за принципом database-per-service; міжсервісні зв'язки реалізовано логічними посиланнями за UUID і доменними подіями.
+8. Інтеграційний аудит виявив і усунув 10 розбіжностей між даними, API, алгоритмами та сценаріями; критичних блокерів не залишилося. Документацію Розділу 2 перевіряє автоматичний лінтер Markdown у GitHub Actions, тож проєктні специфікації готові до реалізації в Розділі 3.
