@@ -1,5 +1,7 @@
 # Distributed E-Commerce Platform for Digital Goods and Courses
 
+[![docs-linter](https://github.com/zhurykmaks11/F2-diploma-project/actions/workflows/docs-linter.yml/badge.svg)](https://github.com/zhurykmaks11/F2-diploma-project/actions/workflows/docs-linter.yml)
+
 > Кваліфікаційний бакалаврський проєкт зі спеціальності **121 «Інженерія програмного забезпечення» (F2)**.  
 > **Тема:** Розподілена платформа електронної комерції цифрових товарів та курсів на основі патерна CQRS та подієво-керованої архітектури.
 
@@ -18,12 +20,18 @@
 ## 📁 Структура репозиторію (Docs-as-Code)
 Згідно з інженерними стандартами, документація проєкту зберігається безпосередньо в репозиторії поруч із кодом:
 * `/docs` — офіційна пояснювальна записка та технічна документація проєкту:
-  * [`0_intro.md`](docs/0_intro.md) — Вступ, актуальність, науковий апарат (об'єкт, предмет, мета, завдання).
-  * [`1_analysis.md`](docs/1_analysis.md) — Аналіз предметної області (As-Is/To-Be), функціональні (Core Features) та нефункціональні вимоги (NFRs), конкурентний аналіз аналогів.
-  * `2_design.md` — Архітектурне проєктування (C4 Model, UML-діаграми, схеми БД).
+  * `0_intro.md` — Вступ, актуальність, науковий апарат (об'єкт, предмет, мета, завдання) — планується.
+  * [`1_analysis.md.txt`](docs/1_analysis.md.txt) — Аналіз предметної області (As-Is/To-Be), функціональні (Core Features) та нефункціональні вимоги (NFRs), конкурентний аналіз аналогів.
+  * [`srs.md`](docs/srs.md) — Специфікація вимог (ISO/IEC/IEEE 29148).
+  * [`2_design.md`](docs/2_design.md) — Розділ 2: обґрунтування стилю, C4 Model, AppSec, API, Use Cases, ERD, інтеграційний аудит.
+  * [`api/openapi.yaml`](docs/api/openapi.yaml) — контракт REST API (OpenAPI 3.0.3); [`adr/`](docs/adr/) — архітектурні рішення.
   * `3_implementation.md` — Програмна реалізація критичних вузлів, інструментальний аудит та результати тестування.
   * `4_conclusions.md` — Загальні висновки до проєкту.
 * `/src` — вихідний код мікросервісів та клієнтської частини.
+* `/scripts` — службові скрипти перевірки документації (`check_api_map.py`).
+* `.github/workflows/docs-linter.yml` — CI-перевірка документації: `markdownlint` та відповідність карти маршрутів `openapi.yaml` на кожен Pull Request у `main`.
+
+**Пояснювальна записка (Google Doc):** [F2_Diploma — консолідований документ](https://docs.google.com/document/d/1UnJKrh4ptrQhKzZzp3ed9faqQ8TMPG-QCXeDOwLvBUA/edit) — Розділи 1–2 у форматі для нормоконтролю.
 
 ---
 
@@ -43,3 +51,4 @@
 
 ```bash
 docker compose up -d
+```

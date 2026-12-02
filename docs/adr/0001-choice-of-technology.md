@@ -7,7 +7,7 @@
 | **Автор** | Журик М. І. |
 | **Шаблон** | Michael Nygard, «Documenting Architecture Decisions» |
 | **Пов'язані вимоги** | [SRS-FUN-10](../srs.md#srs-fun-10), [SRS-FUN-19](../srs.md#srs-fun-19), [SRS-FUN-20](../srs.md#srs-fun-20), [SRS-FUN-26](../srs.md#srs-fun-26), [SRS-NFR-REL-01](../srs.md#srs-nfr-rel-01), [SRS-NFR-REL-02](../srs.md#srs-nfr-rel-02), [SRS-NFR-SCAL-02](../srs.md#srs-nfr-scal-02), [SRS-NFR-PERF-05](../srs.md#srs-nfr-perf-05) |
-| **Пов'язані діаграми** | [C4 Level 2](../2_design.md#212-c4-level-2--container-diagram), [C4 Level 3](../2_design.md#22-компонентне-моделювання-критичного-сервісу-системи) |
+| **Пов'язані діаграми** | [C4 Level 2](../2_design.md#222-c4-level-2--container-diagram), [C4 Level 3](../2_design.md#231-c4-level-3--component-diagram-order-service) |
 
 ## Context (Контекст)
 

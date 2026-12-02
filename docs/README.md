@@ -5,14 +5,18 @@
 
 ## Навігація
 
+[![docs-linter](https://github.com/zhurykmaks11/F2-diploma-project/actions/workflows/docs-linter.yml/badge.svg)](https://github.com/zhurykmaks11/F2-diploma-project/actions/workflows/docs-linter.yml) — CI перевіряє `/docs` лінтером `markdownlint` і звіряє карту маршрутів з `openapi.yaml` на кожен Pull Request у `main`.
+
 | Документ | Зміст | Стан |
 | :--- | :--- | :--- |
 | [`proposal.md.txt`](./proposal.md.txt) | Thesis Proposal (ЛР№1) | Done |
 | [`1_analysis.md.txt`](./1_analysis.md.txt) | Розділ 1: аналіз аналогів, модель As-Is / To-Be, Core Features, NFRs | Done |
 | [`srs.md`](./srs.md) | Специфікація вимог за ISO/IEC/IEEE 29148 (System Context, FR, NFR, Verification Criteria, Glossary) | Done |
-| [`2_design.md`](./2_design.md) | Розділ 2: C4 Model Levels 1–3, моделі даних (ERD), API-контракти, алгоритми критичних вузлів, інтеграційний аудит | Done |
+| [`2_design.md`](./2_design.md) | Розділ 2: обґрунтування стилю та патернів, C4 Model Levels 1–3, серверне ядро, AppSec (OWASP), API і карта маршрутів, Use Cases, ERD, інтеграційний аудит, висновки | Done |
+| [`diagrams/`](./diagrams/) | Діаграма прецедентів (StarUML `.mdj` + PNG) | Done |
 | [`api/openapi.yaml`](./api/openapi.yaml) | Специфікація REST API (OpenAPI 3.0.3) | Done |
 | [`adr/`](./adr/) | Architecture Decision Records | Done |
+| [Google Doc](https://docs.google.com/document/d/1UnJKrh4ptrQhKzZzp3ed9faqQ8TMPG-QCXeDOwLvBUA/edit) | Консолідована пояснювальна записка (Розділи 1–2) | Done |
 | [`adr/0001-choice-of-technology.md`](./adr/0001-choice-of-technology.md) | ADR-001: Apache Kafka замість RabbitMQ | Approved |
 
 ## Календарний план виконання кваліфікаційної роботи
