@@ -18,6 +18,10 @@
 | [`adr/`](./adr/) | Architecture Decision Records | Done |
 | [Google Doc](https://docs.google.com/document/d/1UnJKrh4ptrQhKzZzp3ed9faqQ8TMPG-QCXeDOwLvBUA/edit) | Консолідована пояснювальна записка (Розділи 1–2) | Done |
 | [`adr/0001-choice-of-technology.md`](./adr/0001-choice-of-technology.md) | ADR-001: Apache Kafka замість RabbitMQ | Approved |
+| [`adr/0002-kafka-client-library.md`](./adr/0002-kafka-client-library.md) | ADR-002: клієнт Kafka `@confluentinc/kafka-javascript` | Approved |
+| [`adr/0003-object-storage-seaweedfs.md`](./adr/0003-object-storage-seaweedfs.md) | ADR-003: SeaweedFS замість MinIO | Approved |
+| [`adr/0004-payment-provider-liqpay.md`](./adr/0004-payment-provider-liqpay.md) | ADR-004: LiqPay (sandbox) і PSP-емулятор | Approved |
+| [`3_implementation-plan.md`](./3_implementation-plan.md) | План програмної реалізації: пріоритети MoSCoW, стек, фази 0–5 | In Progress |
 
 ## Календарний план виконання кваліфікаційної роботи
 

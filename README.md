@@ -27,7 +27,7 @@
   * [`api/openapi.yaml`](docs/api/openapi.yaml) — контракт REST API (OpenAPI 3.0.3); [`adr/`](docs/adr/) — архітектурні рішення.
   * `3_implementation.md` — Програмна реалізація критичних вузлів, інструментальний аудит та результати тестування.
   * `4_conclusions.md` — Загальні висновки до проєкту.
-* `/src` — вихідний код мікросервісів та клієнтської частини.
+* `/src` — вихідний код: `infra/` (Docker Compose інфраструктури, Nginx, Prometheus, Grafana); мікросервіси й Web SPA додаються за [планом реалізації](docs/3_implementation-plan.md).
 * `/scripts` — службові скрипти перевірки документації (`check_api_map.py`).
 * `.github/workflows/docs-linter.yml` — CI-перевірка документації: `markdownlint` та відповідність карти маршрутів `openapi.yaml` на кожен Pull Request у `main`.
 
@@ -47,8 +47,10 @@
 
 ## 🛠 Локальне розгортання (Quick Start)
 
-Для підняття інфраструктурного середовища (PostgreSQL, Redis, Kafka) за допомогою Docker виконайте команду:
+Для підняття інфраструктурного середовища (PostgreSQL, Redis, Kafka, SeaweedFS, Nginx, Prometheus, Grafana) потрібен Docker Desktop. Детальніше — [src/infra/README.md](src/infra/README.md).
 
 ```bash
-docker compose up -d
+cd src/infra
+cp .env.example .env
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 ```

@@ -1,0 +1,16 @@
+# Залежності та збірки
+node_modules/
+dist/
+coverage/
+.turbo/
+
+# Секрети та локальні налаштування
+.env
+*.local
+src/infra/secrets/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

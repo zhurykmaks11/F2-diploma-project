@@ -43,7 +43,7 @@
 
 Система реалізує повний цикл продажу цифрових курсів: реєстрацію та автентифікацію користувачів, публікацію курсів авторами, пошук у каталозі, оформлення замовлення, приймання підтвердження оплати від зовнішнього платіжного провайдера та автоматичну видачу доступу до навчальних матеріалів.
 
-Система має мікросервісну архітектуру. Внутрішній периметр охоплює клієнтський SPA-застосунок, API Gateway, п'ять незалежно розгортуваних бекенд-мікросервісів (Identity, Course, Catalog Query, Order, Access), кожен із власною базою даних (PostgreSQL або Redis), брокер подій Apache Kafka, об'єктне сховище MinIO та контур спостережуваності (Prometheus, Grafana). Мікросервіси взаємодіють лише через REST (через API Gateway) та доменні події Kafka.
+Система має мікросервісну архітектуру. Внутрішній периметр охоплює клієнтський SPA-застосунок, API Gateway, п'ять незалежно розгортуваних бекенд-мікросервісів (Identity, Course, Catalog Query, Order, Access), кожен із власною базою даних (PostgreSQL або Redis), брокер подій Apache Kafka, об'єктне сховище SeaweedFS (S3 API) та контур спостережуваності (Prometheus, Grafana). Мікросервіси взаємодіють лише через REST (через API Gateway) та доменні події Kafka.
 
 Поза периметром системи перебувають: платіжний провайдер (PSP) та браузер кінцевого користувача.
 
@@ -61,13 +61,13 @@
 | ID | Інтерфейс | Протокол / формат |
 | :--- | :--- | :--- |
 | IF-01 | Web SPA ↔ API Gateway | REST, JSON, HTTPS (TLS 1.3) |
-| IF-02 | Order Service → PSP (створення checkout-сесії) | REST, JSON, HTTPS |
-| IF-03 | PSP → API Gateway (вебхук результату оплати) | HTTPS POST, JSON, підпис HMAC-SHA256 |
-| IF-04 | Браузер → MinIO (завантаження матеріалів) | HTTPS GET за presigned URL (S3 API) |
+| IF-02 | Order Service → PSP LiqPay (перевірка статусу платежу `action=status`) | HTTPS, `application/x-www-form-urlencoded` |
+| IF-03 | PSP LiqPay → API Gateway (callback результату оплати) | HTTPS POST, `data` (Base64 JSON) + `signature` (Base64 SHA1) |
+| IF-04 | Браузер → SeaweedFS (завантаження матеріалів) | HTTPS GET за presigned URL (S3 API) |
 
 ### 2.4. Припущення та залежності
 
-- PSP підтримує hosted checkout і вебхуки з HMAC-підписом; дані платіжних карток не проходять через периметр системи (див. [SRS-NFR-SEC-07](#srs-nfr-sec-07)).
+- PSP — LiqPay у режимі sandbox ([ADR-004](./adr/0004-payment-provider-liqpay.md)); підтримує hosted checkout і підписаний callback; дані платіжних карток не проходять через периметр системи (див. [SRS-NFR-SEC-07](#srs-nfr-sec-07)).
 - Час на хостах синхронізується через NTP (необхідно для перевірки строку дії JWT і presigned URL).
 
 ---
@@ -103,9 +103,9 @@
 | <a id="srs-fun-13"></a>SRS-FUN-13 | Система повинна створювати замовлення у статусі `PENDING` з фіксацією ціни курсу на момент створення. | Must |
 | <a id="srs-fun-14"></a>SRS-FUN-14 | Система повинна відхиляти створення замовлення з кодом HTTP 409, якщо користувач уже має доступ до курсу або активне замовлення `PENDING` на цей курс. | Must |
 | <a id="srs-fun-15"></a>SRS-FUN-15 | Система повинна записувати подію `OrderCreated` у таблицю Outbox у межах тієї самої транзакції PostgreSQL, що й замовлення (Transactional Outbox). | Must |
-| <a id="srs-fun-16"></a>SRS-FUN-16 | Система повинна створювати checkout-сесію у PSP і повертати клієнту URL переадресації на сторінку оплати. | Must |
-| <a id="srs-fun-17"></a>SRS-FUN-17 | Система повинна переводити замовлення зі статусу `PENDING`, `EXPIRED` або `PAYMENT_FAILED` у статус `PAID` і записувати подію `PaymentConfirmed` в Outbox після отримання вебхука `payment.succeeded` з дійсним підписом і сумою, що збігається із сумою замовлення. | Must |
-| <a id="srs-fun-27"></a>SRS-FUN-27 | Система повинна переводити замовлення зі статусу `PENDING` у статус `PAYMENT_FAILED` після отримання вебхука `payment.failed` з дійсним підписом. | Should |
+| <a id="srs-fun-16"></a>SRS-FUN-16 | Система повинна формувати підписане посилання на сторінку оплати PSP (LiqPay Checkout) і повертати його клієнту. | Must |
+| <a id="srs-fun-17"></a>SRS-FUN-17 | Система повинна переводити замовлення зі статусу `PENDING`, `EXPIRED` або `PAYMENT_FAILED` у статус `PAID` і записувати подію `PaymentConfirmed` в Outbox після отримання callback PSP зі статусом успішної оплати (`success`, у sandbox — `sandbox`), з дійсним підписом, підтвердженим серверним запитом статусу, і сумою, що збігається із сумою замовлення. | Must |
+| <a id="srs-fun-27"></a>SRS-FUN-27 | Система повинна переводити замовлення зі статусу `PENDING` у статус `PAYMENT_FAILED` після отримання callback PSP зі статусом відмови (`failure` або `error`) з дійсним підписом. | Should |
 | <a id="srs-fun-18"></a>SRS-FUN-18 | Система повинна переводити замовлення у статус `EXPIRED`, якщо підтвердження оплати не надійшло протягом 30 хвилин. | Should |
 
 ### 3.4. Асинхронний конвеєр подій (Kafka Pipeline)
@@ -170,7 +170,7 @@
 | <a id="srs-nfr-sec-02"></a>SRS-NFR-SEC-02 | Access token має бути JWT з підписом RS256; публічний ключ публікується через JWKS-endpoint Identity Service. | TTL access — 15 хв; TTL refresh — 7 діб |
 | <a id="srs-nfr-sec-03"></a>SRS-NFR-SEC-03 | Паролі повинні зберігатися лише у вигляді хешу Argon2id. | 0 паролів у відкритому вигляді |
 | <a id="srs-nfr-sec-04"></a>SRS-NFR-SEC-04 | API Gateway повинен обмежувати частоту запитів (Rate Limiting) та повертати HTTP 429 при перевищенні. | 20 req/s на IP (загальний ліміт); 5 req/хв на IP для `POST /auth/login` |
-| <a id="srs-nfr-sec-05"></a>SRS-NFR-SEC-05 | Вебхук PSP повинен прийматися лише з дійсним підписом HMAC-SHA256 та часовою міткою не старшою за 5 хв. | 100 % запитів без дійсного підпису відхиляються (HTTP 401) |
+| <a id="srs-nfr-sec-05"></a>SRS-NFR-SEC-05 | Callback PSP повинен прийматися лише з дійсним підписом `Base64(SHA1(private_key + data + private_key))`; перед переходом замовлення в `PAID` статус платежу повинен підтверджуватися серверним запитом `action=status`. | 100 % запитів без дійсного підпису або з непідтвердженим статусом відхиляються (HTTP 401) |
 | <a id="srs-nfr-sec-06"></a>SRS-NFR-SEC-06 | Вхідні DTO повинні валідуватися за схемою; невідомі поля відхиляються. | HTTP 400 для 100 % невалідних запитів |
 | <a id="srs-nfr-sec-07"></a>SRS-NFR-SEC-07 | Система не повинна приймати, обробляти чи зберігати дані платіжних карток (PCI DSS: використання hosted checkout PSP). | 0 полів PAN/CVV у БД, логах та API |
 | <a id="srs-nfr-sec-08"></a>SRS-NFR-SEC-08 | Збірка не повинна містити відомих вразливостей високого рівня у залежностях та образах контейнерів. | 0 Critical/High (Trivy); SonarQube Quality Gate — Passed |
@@ -201,7 +201,7 @@
 | SRS-FUN-04 | Test | Jest + Supertest, Postman/Newman | Матриця «роль × endpoint»: усі заборонені комбінації повертають 403 |
 | SRS-FUN-05, SRS-NFR-SEC-09 | Test, Inspection | Jest (integration, Testcontainers PostgreSQL); SQL-запит перевірки | Після видалення в БД відсутні e-mail та ім'я; записи замовлень збережено |
 | SRS-FUN-07…12 | Test | Jest + Supertest; Testcontainers (Kafka, Redis) | Зміна курсу відображається у `GET /catalog` після обробки події |
-| SRS-FUN-13…18, SRS-FUN-27 | Test | Jest (unit domain), Supertest (e2e), mock-сервер PSP (WireMock) | Переходи станів `PENDING → PAID / EXPIRED / PAYMENT_FAILED` відповідають алгоритму А3 (Розділ 2.6) |
+| SRS-FUN-13…18, SRS-FUN-27 | Test | Jest (unit domain), Supertest (e2e), PSP-емулятор у форматі LiqPay | Переходи станів `PENDING → PAID / EXPIRED / PAYMENT_FAILED` відповідають алгоритму А3 (Розділ 2.3.3) |
 | SRS-FUN-15, SRS-NFR-REL-01 | Test (fault injection) | Testcontainers; `docker stop kafka` на 5 хв під час потоку замовлень | Кількість подій у Kafka після відновлення = кількість замовлень |
 | SRS-FUN-20 | Test | Jest + Testcontainers (Kafka) | Після 5 невдалих спроб подія з'являється в `<topic>.dlq` |
 | SRS-FUN-22, SRS-NFR-REL-02 | Test | Скрипт повторної публікації 1000 подій з однаковим `eventId` | Кількість Access Grant = 1 |
@@ -227,11 +227,11 @@
 | Вимога | Контейнер (C4 Level 2) | Архітектурне рішення |
 | :--- | :--- | :--- |
 | SRS-FUN-01…06 | Identity Service, PostgreSQL | — |
-| SRS-FUN-07…09 | Course Service, PostgreSQL, MinIO, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
+| SRS-FUN-07…09 | Course Service, PostgreSQL, SeaweedFS, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
 | SRS-FUN-10…12 | Catalog Query Service, Redis, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) (replay для перебудови read-моделі) |
 | SRS-FUN-13…18, SRS-FUN-27 | Order Service, order_db, PSP | — |
 | SRS-FUN-19…20 | Order Service (Outbox Relay), Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
-| SRS-FUN-21…24 | Access Service, access_db, MinIO | — |
+| SRS-FUN-21…24 | Access Service, access_db, SeaweedFS | — |
 | SRS-FUN-25…26 | Web SPA (Admin), Order Service, Kafka | [ADR-001](./adr/0001-choice-of-technology.md) |
 | SRS-NFR-SEC-01, SEC-04 | API Gateway (Nginx) | — |
 | SRS-NFR-OBS-01 | Prometheus, Grafana | — |

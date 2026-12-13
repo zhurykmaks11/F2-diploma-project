@@ -64,7 +64,7 @@
 | Каскадні збої синхронних викликів | Зупинка кількох сервісів через один | Між мікросервісами немає синхронних викликів; виклик PSP — з timeout 3 с і 2 повторами, після коміту транзакції; `GlobalExceptionFilter` повертає 502 замість зависання. |
 | Дублікати подій (At-Least-Once) | Подвійна видача доступу | Idempotent Consumer: `processed_events` з `UNIQUE (event_id)` (алгоритм [А2](#2332-алгоритм-а2-idempotent-consumer-з-retry-та-dlq)). |
 | «Отруйні» повідомлення | Блокування партиції | 5 повторів з експоненційною затримкою, далі — DLQ і ручна повторна публікація адміністратором. |
-| Операційна вартість (FinOps) | Перевищення ресурсів одного хоста | Бюджет пам'яті: Kafka ≈ 1,5 ГБ, 4 × PostgreSQL ≈ 2 ГБ, Redis ≈ 0,5 ГБ, 5 сервісів × 256 МБ, Nginx, MinIO, Prometheus/Grafana ≈ 1,5 ГБ — разом ≈ 7 ГБ із 16 ГБ. Чотири логічні БД можна розмістити в одному екземплярі PostgreSQL з окремими користувачами без зміни коду. |
+| Операційна вартість (FinOps) | Перевищення ресурсів одного хоста | Бюджет пам'яті: Kafka ≈ 1,5 ГБ, 4 × PostgreSQL ≈ 2 ГБ, Redis ≈ 0,5 ГБ, 5 сервісів × 256 МБ, Nginx, SeaweedFS, Prometheus/Grafana ≈ 1,5 ГБ — разом ≈ 7 ГБ із 16 ГБ. Чотири логічні БД можна розмістити в одному екземплярі PostgreSQL з окремими користувачами без зміни коду. |
 | Складність налагодження розподілених сценаріїв | Довгий пошук причин збою | `X-Correlation-Id` у логах і заголовках подій, метрики consumer lag і розміру Outbox ([SRS-NFR-OBS-01](./srs.md#srs-nfr-obs-01), [SRS-NFR-OBS-02](./srs.md#srs-nfr-obs-02)). |
 
 ### 2.1.4. Патерни проєктування рівня коду
@@ -78,7 +78,7 @@
 | Repository | `IOrderRepository`, `IAccessGrantRepository` | Доменний код не залежить від TypeORM і SQL | [SRS-NFR-MAINT-01](./srs.md#srs-nfr-maint-01) |
 | Unit of Work | `TypeOrmUnitOfWork` | Замовлення і запис Outbox зберігаються атомарно в одній транзакції | [SRS-FUN-15](./srs.md#srs-fun-15) |
 | Dependency Injection + Ports & Adapters | DI-контейнер NestJS, токени `ORDER_REPOSITORY`, `PAYMENT_GATEWAY` | Принцип інверсії залежностей; адаптери PSP і Kafka замінюються in-memory реалізаціями в тестах | [SRS-NFR-MAINT-01](./srs.md#srs-nfr-maint-01) |
-| Adapter | `PspPaymentAdapter` | Зміна PSP не зачіпає доменну логіку | [SRS-FUN-16](./srs.md#srs-fun-16) |
+| Adapter | `PspPaymentAdapter` (реалізації `LiqPayPaymentAdapter`, `EmulatorPaymentAdapter`, [ADR-004](./adr/0004-payment-provider-liqpay.md)) | Зміна PSP не зачіпає доменну логіку | [SRS-FUN-16](./srs.md#srs-fun-16) |
 | State (через агрегат) | `Order Aggregate`: дозволені переходи `PENDING → PAID / EXPIRED / PAYMENT_FAILED` | Недопустимий перехід стану відхиляється доменною помилкою | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
 | Transactional Outbox | Course Service, Order Service | Атомарність «зміна даних + подія» без розподілених транзакцій | [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01) |
 | Idempotent Consumer | Access Service, Catalog Query Service | Безпечна повторна доставка | [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) |
@@ -105,13 +105,13 @@ flowchart TB
   author["<b>Автор курсу</b><br/>[Person]<br/>Публікує курси та матеріали"]
   admin["<b>Адміністратор платформи</b><br/>[Person]<br/>Керує ролями, контролює Outbox/DLQ і метрики"]
   platform["<b>Платформа електронної комерції цифрових курсів</b><br/>[Software System: мікросервісна архітектура]<br/>5 незалежних NestJS-мікросервісів із власними БД,<br/>CQRS + Event-Driven (Apache Kafka)"]
-  psp["<b>Платіжний провайдер (PSP)</b><br/>[External System]<br/>Hosted Checkout, sandbox-режим,<br/>вебхуки з HMAC-підписом"]
+  psp["<b>Платіжний провайдер LiqPay (PSP)</b><br/>[External System]<br/>Hosted Checkout, sandbox-режим,<br/>callback з підписом SHA1"]
 
   student -- "Каталог, замовлення, доступ<br/>[HTTPS / REST, JSON]" --> platform
   author -- "Керування курсами, завантаження файлів<br/>[HTTPS / REST, multipart/form-data]" --> platform
   admin -- "Адміністрування, моніторинг<br/>[HTTPS / REST, JSON]" --> platform
-  platform -- "Створення checkout-сесії<br/>[HTTPS / REST, JSON]" --> psp
-  psp -- "Вебхук результату оплати<br/>[HTTPS POST, HMAC-SHA256]" --> platform
+  platform -- "Перевірка статусу платежу<br/>[HTTPS / REST, action=status]" --> psp
+  psp -- "Callback результату оплати<br/>[HTTPS POST, data + signature]" --> platform
   student -- "Введення платіжних даних<br/>[HTTPS, redirect]" --> psp
 
   class student,author,admin person
@@ -138,8 +138,8 @@ flowchart TB
 | Зв'язок | Протокол | Призначення |
 | :--- | :--- | :--- |
 | Актори → Платформа | HTTPS / REST, JSON (multipart/form-data для файлів) | Усі сценарії користувача через Web SPA; TLS 1.3 ([SRS-NFR-SEC-01](./srs.md#srs-nfr-sec-01)). |
-| Платформа → PSP | HTTPS / REST, JSON | Створення checkout-сесії ([SRS-FUN-16](./srs.md#srs-fun-16)). |
-| PSP → Платформа | HTTPS POST, підпис HMAC-SHA256 | Вебхук результату оплати ([SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05)). |
+| Платформа → PSP | HTTPS / REST, `application/x-www-form-urlencoded` | Перевірка статусу платежу `action=status`; посилання на сторінку оплати формується локально ([SRS-FUN-16](./srs.md#srs-fun-16), [ADR-004](./adr/0004-payment-provider-liqpay.md)). |
+| PSP → Платформа | HTTPS POST, `data` (Base64 JSON) + `signature` (Base64 SHA1) | Callback результату оплати ([SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05)). |
 | Студент → PSP | HTTPS, redirect | Введення платіжних даних на стороні PSP ([SRS-NFR-SEC-07](./srs.md#srs-nfr-sec-07)). |
 
 <a id="diagram-level2"></a>
@@ -188,11 +188,11 @@ flowchart TB
   end
 
   kafka[["<b>Event Bus</b> [Container: Apache Kafka, KRaft]<br/>топіки course.events · order.events · *.dlq"]]
-  minio[("<b>Object Storage</b><br/>[MinIO, S3 API]")]
+  minio[("<b>Object Storage</b><br/>[SeaweedFS, S3 API]")]
   obs["<b>Observability</b><br/>[Prometheus + Grafana]"]
 
   user -- "HTTPS / REST, JSON · TLS 1.3" --> gw
-  psp -- "Вебхук: HTTPS POST, HMAC-SHA256" --> gw
+  psp -- "Callback: HTTPS POST, data + signature" --> gw
   gw -- "HTTP: статика" --> spa
   gw -- "/api/auth/* · REST" --> identity
   gw -- "/api/courses/* · REST" --> course
@@ -243,14 +243,14 @@ flowchart TB
 | Web SPA | React, TypeScript, React Query, Tailwind CSS | UI студента, автора та адмін-панель; зберігає access token у пам'яті, refresh token — у cookie `HttpOnly; Secure; SameSite=Strict`. | [SRS-FUN-11](./srs.md#srs-fun-11), [SRS-FUN-25](./srs.md#srs-fun-25) |
 | API Gateway | Nginx | Єдина точка входу: TLS 1.3 termination, rate limiting (`limit_req`), маршрутизація за префіксом шляху, роздача статики SPA, генерація `X-Correlation-Id`. | [SRS-NFR-SEC-01](./srs.md#srs-nfr-sec-01), [SRS-NFR-SEC-04](./srs.md#srs-nfr-sec-04), [SRS-NFR-OBS-02](./srs.md#srs-nfr-obs-02) |
 | Identity Service | NestJS | Реєстрація, видача та ротація JWT RS256, JWKS-endpoint, RBAC, анонімізація за GDPR. | [SRS-FUN-01](./srs.md#srs-fun-01)…[SRS-FUN-06](./srs.md#srs-fun-06), [SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02), [SRS-NFR-SEC-03](./srs.md#srs-nfr-sec-03) |
-| Course Service | NestJS (Command side) | Зміна курсів авторами, завантаження файлів у MinIO, запис `CourseUpserted` в Outbox. | [SRS-FUN-07](./srs.md#srs-fun-07), [SRS-FUN-08](./srs.md#srs-fun-08), [SRS-FUN-09](./srs.md#srs-fun-09) |
+| Course Service | NestJS (Command side) | Зміна курсів авторами, завантаження файлів у SeaweedFS, запис `CourseUpserted` в Outbox. | [SRS-FUN-07](./srs.md#srs-fun-07), [SRS-FUN-08](./srs.md#srs-fun-08), [SRS-FUN-09](./srs.md#srs-fun-09) |
 | Catalog Query Service | NestJS (Query side) | Проєкція `course.events` у read-модель Redis; пошук і фільтрація без звернення до PostgreSQL. | [SRS-FUN-10](./srs.md#srs-fun-10), [SRS-FUN-11](./srs.md#srs-fun-11), [SRS-FUN-12](./srs.md#srs-fun-12), [SRS-NFR-PERF-02](./srs.md#srs-nfr-perf-02) |
 | Order Service | NestJS (Command side) | Життєвий цикл замовлення, інтеграція з PSP, Transactional Outbox, Outbox Relay. Деталізація — [C4 Level 3](#diagram-level3). | [SRS-FUN-13](./srs.md#srs-fun-13)…[SRS-FUN-19](./srs.md#srs-fun-19), [SRS-NFR-PERF-03](./srs.md#srs-nfr-perf-03) |
 | Access Service | NestJS | Idempotent Consumer `PaymentConfirmed` (таблиця `processed_events` з `UNIQUE(event_id)` в `access_db`), Access Grant, presigned URL. | [SRS-FUN-21](./srs.md#srs-fun-21)…[SRS-FUN-24](./srs.md#srs-fun-24), [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) |
 | Event Bus | Apache Kafka 4.x (KRaft) | Топіки `course.events`, `order.events`, `*.dlq`; 3 партиції, ключ `aggregateId`. Рішення — [ADR-001](./adr/0001-choice-of-technology.md). | [SRS-FUN-19](./srs.md#srs-fun-19), [SRS-FUN-20](./srs.md#srs-fun-20), [SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01), [SRS-NFR-SCAL-02](./srs.md#srs-nfr-scal-02) |
 | identity_db, course_db, order_db, access_db | PostgreSQL 16 | Окрема база даних кожного мікросервісу (database-per-service); кожен сервіс має власні облікові дані й міграції. | [SRS-NFR-REL-05](./srs.md#srs-nfr-rel-05) |
 | catalog_read_model | Redis 7 | Read-модель каталогу (Hash + Sorted Set для фільтрів); належить лише Catalog Query Service. | [SRS-FUN-10](./srs.md#srs-fun-10) |
-| Object Storage | MinIO (S3 API) | Приватний bucket з файлами матеріалів; доступ лише за presigned URL. | [SRS-FUN-08](./srs.md#srs-fun-08), [SRS-FUN-23](./srs.md#srs-fun-23) |
+| Object Storage | SeaweedFS (S3 API, [ADR-003](./adr/0003-object-storage-seaweedfs.md)) | Приватний bucket з файлами матеріалів; доступ лише за presigned URL. | [SRS-FUN-08](./srs.md#srs-fun-08), [SRS-FUN-23](./srs.md#srs-fun-23) |
 | Observability | Prometheus, Grafana | Збір метрик `/metrics` усіх сервісів і Kafka (consumer lag), дашборди для адміністратора. | [SRS-NFR-OBS-01](./srs.md#srs-nfr-obs-01), [SRS-NFR-PERF-04](./srs.md#srs-nfr-perf-04) |
 
 #### Специфікація протоколів взаємодії
@@ -259,14 +259,14 @@ flowchart TB
 | :--- | :--- | :--- |
 | Браузер → API Gateway | HTTPS (TLS 1.3) / 443, REST, JSON | Rate limiting: 20 req/s на IP; 5 req/хв на IP для `/api/auth/login`. |
 | API Gateway → сервіси | HTTP/1.1 / 3000, REST, JSON | Внутрішня мережа Docker; заголовок `X-Correlation-Id`. |
-| PSP → API Gateway | HTTPS POST / 443 | Тіло вебхука передається в Order Service без змін для перевірки HMAC. |
-| Order Service → PSP | HTTPS / 443, REST, JSON | Timeout 3 с, 2 повтори, ключ ідемпотентності = `orderId`. |
+| PSP → API Gateway | HTTPS POST / 443 | Форма `data` + `signature` передається в Order Service без змін для перевірки підпису. |
+| Order Service → PSP | HTTPS / 443, REST | Лише запит статусу `action=status`: timeout 3 с, 2 повтори. |
 | Кожен сервіс → власна БД | SQL / TCP 5432 (TypeORM, пул з'єднань) | Сервіс підключається лише до своєї бази. |
 | Course, Order → Kafka | Kafka protocol / TCP 9092 | Лише через Outbox Relay; `acks=all`, idempotent producer. |
 | Kafka → Catalog Query, Order, Access | Kafka protocol / TCP 9092 | Consumer groups `catalog-query`, `order-price-snapshot`, `access` (Access споживає `order.events` і `course.events` для знімка файлів). |
 | Catalog Query → Redis | RESP / TCP 6379 | — |
-| Course, Access → MinIO | S3 API / HTTP 9000 | Upload (Course), генерація presigned URL (Access). |
-| Браузер → MinIO | HTTPS GET, presigned URL (на діаграмі не показано) | Строк дії 15 хв ([SRS-FUN-23](./srs.md#srs-fun-23)). |
+| Course, Access → SeaweedFS | S3 API / HTTP 8333 | Upload (Course), генерація presigned URL (Access). |
+| Браузер → SeaweedFS | HTTPS GET, presigned URL (на діаграмі не показано) | Строк дії 15 хв ([SRS-FUN-23](./srs.md#srs-fun-23)). |
 | Сервіси → Identity Service | HTTP / JWKS (`/.well-known/jwks.json`) | Кешування публічного ключа на 10 хв; на діаграмі не показано для читабельності. |
 | Prometheus → Gateway і всі сервіси | HTTP / Prometheus exposition format | Scrape кожні 15 с; на діаграмі показано один зв'язок. |
 
@@ -287,7 +287,7 @@ flowchart TB
 
   subgraph os["Мікросервіс Order Service [Container: NestJS, TypeScript] · окремий Docker-контейнер"]
     jwt["<b>JwtAuthGuard + RolesGuard</b><br/>[Guard]<br/>перевірка RS256, RBAC: STUDENT"]
-    sig["<b>PspSignatureGuard</b><br/>[Guard]<br/>HMAC-SHA256, timestamp ≤ 5 хв"]
+    sig["<b>PspSignatureGuard</b><br/>[Guard]<br/>Base64(SHA1(key + data + key))"]
     obsi["<b>CorrelationId & Metrics Interceptor</b><br/>[Interceptor]<br/>X-Correlation-Id, histogram"]
     val["<b>ValidationPipe</b><br/>[Pipe, class-validator]<br/>whitelist, forbidNonWhitelisted"]
     ctrl["<b>OrdersController</b><br/>[Inbound: REST Controller]<br/>POST /orders, GET /orders/:id"]
@@ -299,15 +299,16 @@ flowchart TB
     create["<b>CreateOrderHandler</b><br/>[Application: Command Handler]"]
     confirm["<b>ConfirmPaymentHandler</b><br/>[Application: Command Handler]"]
     expire["<b>ExpireOrdersJob</b><br/>[Application: Scheduler, 1 хв]"]
+    recon["<b>ReconcilePaymentsJob</b><br/>[Application: Scheduler, 1 хв]<br/>звірка статусів з PSP"]
 
     agg["<b>Order Aggregate</b><br/>[Domain: Entity]<br/>PENDING → PAID / EXPIRED / PAYMENT_FAILED,<br/>генерує доменні події"]
     ports["<b>Ports</b><br/>[Domain: Interfaces]<br/>IOrderRepository, IUnitOfWork,<br/>IPaymentGateway, ICoursePriceReader"]
 
     uow["<b>TypeOrmUnitOfWork</b><br/>[Outbound Adapter]<br/>order + outbox в одній транзакції"]
-    pspa["<b>PspPaymentAdapter</b><br/>[Outbound Adapter: HTTP client]<br/>timeout 3 с, 2 повтори"]
+    pspa["<b>PspPaymentAdapter</b><br/>[Outbound Adapter: LiqPay / емулятор]<br/>checkout локально, status API 3 с"]
     price["<b>CoursePriceReader</b><br/>[Outbound Adapter]<br/>таблиця course_snapshot"]
     relay["<b>OutboxRelay</b><br/>[Background Worker]<br/>poll 500 мс, batch 100"]
-    producer["<b>KafkaProducerAdapter</b><br/>[Outbound Adapter: kafkajs]<br/>acks=all, idempotent=true"]
+    producer["<b>KafkaProducerAdapter</b><br/>[Outbound Adapter: kafka-javascript]<br/>acks=all, idempotent=true"]
   end
 
   pg[("<b>order_db</b><br/>[PostgreSQL 16]<br/>власна БД мікросервісу")]
@@ -330,14 +331,14 @@ flowchart TB
   bus -- "dispatch" --> create & confirm
   ctrl & wh -. "виняток" .-> err
 
-  create & confirm & expire -- "бізнес-правила" --> agg
-  create & confirm & expire -- "DI через інтерфейси" --> ports
+  create & confirm & expire & recon -- "бізнес-правила" --> agg
+  create & confirm & expire & recon -- "DI через інтерфейси" --> ports
   cons -- "DI: ICoursePriceReader" --> ports
 
   uow & pspa & price -. "implements" .-> ports
   uow -- "BEGIN; INSERT order; INSERT outbox; COMMIT<br/>[SQL / TCP 5432]" --> pg
   price -- "[SQL / TCP 5432]" --> pg
-  pspa -- "створення checkout-сесії<br/>[HTTPS / REST, JSON]" --> psp
+  pspa -- "action=status<br/>[HTTPS / REST]" --> psp
   relay -- "SELECT … FOR UPDATE SKIP LOCKED<br/>[SQL / TCP 5432]" --> pg
   relay -- "publish(event)" --> producer
   producer -- "OrderCreated, PaymentConfirmed<br/>[Kafka protocol / TCP 9092]" --> kafkaOut
@@ -351,7 +352,7 @@ flowchart TB
   class gw,psp,kafkaIn,kafkaOut,pg,identity ext
   class ctrl,wh,cons inb
   class jwt,sig,val,err,obsi sec
-  class bus,create,confirm,expire appl
+  class bus,create,confirm,expire,recon appl
   class agg,ports dom
   class uow,pspa,price,relay,producer out
 ```
@@ -361,7 +362,7 @@ flowchart TB
 | Компонент | Шар | Роль | Взаємодія |
 | :--- | :--- | :--- | :--- |
 | JwtAuthGuard + RolesGuard | Cross-cutting (Guard) | Перевірка підпису RS256 і строку дії JWT; перевірка ролі `STUDENT` для `POST /orders`. | Декоратор `@UseGuards`; публічний ключ — з JWKS Identity Service ([SRS-FUN-04](./srs.md#srs-fun-04), [SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02)). |
-| PspSignatureGuard | Cross-cutting (Guard) | Перевірка HMAC-SHA256 підпису та часової мітки вебхука; відхилення — HTTP 401. | `@UseGuards` на `PaymentWebhookController` ([SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05)). |
+| PspSignatureGuard | Cross-cutting (Guard) | Перевірка підпису callback LiqPay `Base64(SHA1(private_key + data + private_key))`; відхилення — HTTP 401 ([ADR-004](./adr/0004-payment-provider-liqpay.md)). | `@UseGuards` на `PaymentWebhookController` ([SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05)). |
 | CorrelationId & Metrics Interceptor | Cross-cutting (Interceptor) | Прокидання `X-Correlation-Id` у логи та заголовки подій; гістограма `http_request_duration_seconds`. | Глобальний `APP_INTERCEPTOR` ([SRS-NFR-OBS-01](./srs.md#srs-nfr-obs-01), [SRS-NFR-OBS-02](./srs.md#srs-nfr-obs-02)). |
 | ValidationPipe | Cross-cutting (Pipe) | Валідація DTO (`class-validator`), відхилення невідомих полів — HTTP 400. | Глобальний pipe ([SRS-NFR-SEC-06](./srs.md#srs-nfr-sec-06)). |
 | GlobalExceptionFilter | Cross-cutting (Filter) | Відображення доменних помилок у коди HTTP (`OrderAlreadyExists` → 409); приховування stack trace. | Глобальний `APP_FILTER` ([SRS-FUN-14](./srs.md#srs-fun-14)). |
@@ -369,16 +370,17 @@ flowchart TB
 | PaymentWebhookController | Inbound | REST-адаптер вебхука: перетворює DTO на `ConfirmPaymentCommand`. | `CommandBus.execute()` |
 | CourseEventsConsumer | Inbound | Kafka-консюмер `course.events`: оновлює локальний знімок ціни курсу (таблиця `course_snapshot`), що усуває синхронну залежність від Catalog Query Service ([SRS-NFR-REL-03](./srs.md#srs-nfr-rel-03)). | Порт `ICoursePriceReader` |
 | CommandBus | Application | Mediator (`@nestjs/cqrs`): маршрутизація команд до обробників. | Патерн Mediator |
-| CreateOrderHandler | Application | Сценарій створення замовлення: перевірка дубліката, фіксація ціни, збереження замовлення та події в одній транзакції, створення checkout-сесії PSP. | Порти `IUnitOfWork`, `ICoursePriceReader`, `IPaymentGateway` ([SRS-FUN-13](./srs.md#srs-fun-13), [SRS-FUN-15](./srs.md#srs-fun-15), [SRS-FUN-16](./srs.md#srs-fun-16)) |
-| ConfirmPaymentHandler | Application | Обробка вебхука PSP: переходи `PENDING / EXPIRED / PAYMENT_FAILED → PAID`, `PENDING → PAYMENT_FAILED`, запис `PaymentConfirmed` в Outbox; повторна доставка ігнорується. Алгоритм — [А3](#2333-алгоритм-а3-обробка-вебхука-psp). | Порт `IUnitOfWork` ([SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27)) |
+| CreateOrderHandler | Application | Сценарій створення замовлення: перевірка дубліката, фіксація ціни, збереження замовлення та події в одній транзакції, формування підписаного посилання на сторінку оплати PSP. | Порти `IUnitOfWork`, `ICoursePriceReader`, `IPaymentGateway` ([SRS-FUN-13](./srs.md#srs-fun-13), [SRS-FUN-15](./srs.md#srs-fun-15), [SRS-FUN-16](./srs.md#srs-fun-16)) |
+| ConfirmPaymentHandler | Application | Обробка вебхука PSP: переходи `PENDING / EXPIRED / PAYMENT_FAILED → PAID`, `PENDING → PAYMENT_FAILED`, запис `PaymentConfirmed` в Outbox; повторна доставка ігнорується. Алгоритм — [А3](#2333-алгоритм-а3-обробка-callback-liqpay). | Порт `IUnitOfWork` ([SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27)) |
 | ExpireOrdersJob | Application | Переведення замовлень `PENDING` старших за 30 хв у `EXPIRED`. | `@nestjs/schedule` ([SRS-FUN-18](./srs.md#srs-fun-18)) |
+| ReconcilePaymentsJob | Application | Раз на хвилину запитує статус замовлень `PENDING` (старших за 2 хв) і `EXPIRED` (за 24 год) через `IPaymentGateway` і передає результат у `ConfirmPaymentHandler`; закриває випадки втраченого callback. | `@nestjs/schedule` ([SRS-FUN-17](./srs.md#srs-fun-17), [ADR-004](./adr/0004-payment-provider-liqpay.md)) |
 | Order Aggregate | Domain | Інваріанти та переходи станів; генерує доменні події. Не залежить від NestJS, TypeORM і Kafka. | Чистий TypeScript |
 | Ports | Domain | Інтерфейси `IOrderRepository`, `IUnitOfWork`, `IPaymentGateway`, `ICoursePriceReader`. | Dependency Inversion Principle: application-шар залежить від абстракцій, адаптери їх реалізують. |
 | TypeOrmUnitOfWork | Outbound | Транзакція `order + outbox` через `QueryRunner` ([SRS-FUN-15](./srs.md#srs-fun-15)). | SQL / TCP 5432 |
 | PspPaymentAdapter | Outbound | HTTP-клієнт PSP: timeout 3 с, 2 повтори, `Idempotency-Key`. Викликається після коміту транзакції, щоб мережевий виклик не утримував з'єднання з БД. | HTTPS / REST |
 | CoursePriceReader | Outbound | Читання знімка ціни з `course_snapshot`. | SQL / TCP 5432 |
 | OutboxRelay | Background Worker | Вибірка неопублікованих записів `SELECT … FOR UPDATE SKIP LOCKED` (безпечно для кількох реплік), публікація, позначка `published_at` ([SRS-FUN-19](./srs.md#srs-fun-19)). | SQL / TCP 5432 |
-| KafkaProducerAdapter | Outbound | Продюсер `kafkajs` з `acks=all`, `idempotent=true`, ключ партиції `orderId`. | Kafka protocol / TCP 9092 ([ADR-001](./adr/0001-choice-of-technology.md)) |
+| KafkaProducerAdapter | Outbound | Продюсер `@confluentinc/kafka-javascript` ([ADR-002](./adr/0002-kafka-client-library.md)) з `acks=all`, `idempotent=true`, ключ партиції `orderId`. | Kafka protocol / TCP 9092 ([ADR-001](./adr/0001-choice-of-technology.md)) |
 
 #### Принципи, дотримані на рівні компонентів
 
@@ -426,7 +428,7 @@ Kafka-консюмер (`CourseEventsConsumer`) — теж вхідний ада
 - `PspPaymentAdapter` викликається **після** коміту, щоб мережевий виклик не утримував з'єднання з БД; timeout 3 с, 2 повтори з тим самим ключем ідемпотентності `orderId`;
 - `OutboxRelay` — окремий фоновий процес, який кожні 500 мс публікує записи Outbox через `KafkaProducerAdapter` (`acks=all`, `idempotent=true`).
 
-**Обробка помилок.** Доменні помилки — це типізовані класи (`CourseNotFound`, `OrderAlreadyExists`). `GlobalExceptionFilter` перетворює їх на відповіді RFC 9457 із кодами 404 і 409 відповідно. Недопустимий перехід стану у вебхуку не є помилкою клієнта: алгоритм [А3](#2333-алгоритм-а3-обробка-вебхука-psp) лише фіксує його в `order_status_history` і повертає 204. Помилки PSP перетворюються на 502, усі інші — на 500 без stack trace і внутрішніх повідомлень; повний опис помилки записується лише в лог з `correlationId`.
+**Обробка помилок.** Доменні помилки — це типізовані класи (`CourseNotFound`, `OrderAlreadyExists`). `GlobalExceptionFilter` перетворює їх на відповіді RFC 9457 із кодами 404 і 409 відповідно. Недопустимий перехід стану у вебхуку не є помилкою клієнта: алгоритм [А3](#2333-алгоритм-а3-обробка-callback-liqpay) лише фіксує його в `order_status_history` і повертає 204. Помилки PSP перетворюються на 502, усі інші — на 500 без stack trace і внутрішніх повідомлень; повний опис помилки записується лише в лог з `correlationId`.
 
 **Наскрізний приклад — `POST /orders`.** `Nginx` → `JwtAuthGuard` / `RolesGuard` → `Interceptor` → `ValidationPipe` → `OrdersController` → `CommandBus` → `CreateOrderHandler` → `Order Aggregate` → `TypeOrmUnitOfWork` (COMMIT `orders` + `outbox`) → `PspPaymentAdapter` → відповідь 201 з `checkoutUrl`. Асинхронно: `OutboxRelay` → Kafka `order.events`. Час відповіді без урахування PSP обмежено p95 ≤ 250 мс ([SRS-NFR-PERF-03](./srs.md#srs-nfr-perf-03)).
 
@@ -560,92 +562,116 @@ graph TD
 | DLQ недоступна | Offset не фіксується — подія не втрачається. |
 | Користувач уже має доступ | `ON CONFLICT DO NOTHING` за `UNIQUE (user_id, course_id)`. |
 
-#### 2.3.3.3. Алгоритм А3. Обробка вебхука PSP
+#### 2.3.3.3. Алгоритм А3. Обробка callback LiqPay
 
-**Призначення.** Підтвердження оплати замовлення ([SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27), [SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05)). Виконується в Order Service (`PspSignatureGuard` + `ConfirmPaymentHandler`). `History(...)` — вставка в `order_status_history`.
+**Призначення.** Підтвердження оплати замовлення ([SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27), [SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05)). Виконується в Order Service (`PspSignatureGuard` + `ConfirmPaymentHandler`); протокол LiqPay описано в [ADR-004](./adr/0004-payment-provider-liqpay.md). `History(...)` — вставка в `order_status_history`; `Paid := {'success', 'sandbox'}`, `Failed := {'failure', 'error'}`.
 
-1. `Sig := R.headers['X-PSP-Signature']; Ts := R.headers['X-PSP-Timestamp']; Body := R.rawBody`.
-2. Якщо `Sig = NULL OR Ts = NULL`, то відповідь 401, кінець.
-3. `Expected := HMAC_SHA256(Secret, Ts + '.' + Body)`. Якщо `NOT ConstTimeEqual(Expected, Sig) OR ABS(Now − Ts) > 300`, то відповідь 401, кінець.
-4. `E := ParseJson(Body)`. Якщо `E = NULL OR NOT ValidSchema(E)`, то відповідь 400, кінець.
-5. `BEGIN; Inserted := INSERT INTO psp_webhook_events(event_id) VALUES (E.eventId) ON CONFLICT DO NOTHING`. Якщо `Inserted = 0`, то `ROLLBACK`, відповідь 204, кінець.
-6. `O := SELECT * FROM orders WHERE psp_session_id = E.sessionId FOR UPDATE`. Якщо `O = NULL`, то `ROLLBACK`, відповідь 404, кінець.
-7. Якщо `O.status = 'PAID'`, перехід до кроку 11.
-8. Якщо `E.type = 'payment.failed'`: якщо `O.status = 'PENDING'`, то `O.status := 'PAYMENT_FAILED'; O.version := O.version + 1; History(O.id, 'PENDING', 'PAYMENT_FAILED')`; перехід до кроку 11.
-9. Якщо `E.amount.amountMinor ≠ O.amount_minor OR E.amount.currency ≠ O.currency`, то `History(O.id, O.status, O.status, reason := 'AMOUNT_MISMATCH'); Alert('PAYMENT_MISMATCH', O.id)`; перехід до кроку 11.
-10. `From := O.status; O.status := 'PAID'; O.paid_at := Now; O.psp_payment_id := E.paymentId; O.version := O.version + 1; History(O.id, From, 'PAID'); OutboxInsert('PaymentConfirmed', aggregate_id := O.id)`.
-11. `CommitOk := COMMIT`. Якщо `CommitOk = TRUE`, то відповідь 204; інакше `ROLLBACK`, відповідь 500 (PSP повторює доставку). Кінець.
+1. `D := R.form['data']; Sig := R.form['signature']`.
+2. Якщо `D = NULL OR Sig = NULL`, то відповідь 400, кінець.
+3. `Expected := Base64(SHA1(PrivateKey + D + PrivateKey))`. Якщо `NOT ConstTimeEqual(Expected, Sig)`, то відповідь 401, кінець.
+4. `E := ParseJson(Base64Decode(D))`. Якщо `E = NULL OR NOT ValidSchema(E)`, то відповідь 400, кінець.
+5. Якщо `E.status ∉ Paid AND E.status ∉ Failed` (проміжний статус), то відповідь 200, кінець.
+6. Якщо `E.status ∈ Paid`: `S := LiqPayStatus(E.order_id, timeout := 3 с)`. Якщо `S = NULL`, то відповідь 500 (оплату підтвердить `ReconcilePaymentsJob`), кінець. Якщо `S.status ≠ E.status OR S.payment_id ≠ E.payment_id`, то `Alert('PSP_STATUS_MISMATCH', E.order_id)`, відповідь 401, кінець.
+7. `BEGIN; Inserted := INSERT INTO psp_webhook_events(event_id) VALUES (E.payment_id + ':' + E.status) ON CONFLICT DO NOTHING`. Якщо `Inserted = 0`, то `ROLLBACK`, відповідь 200, кінець.
+8. `O := SELECT * FROM orders WHERE id = E.order_id FOR UPDATE`. Якщо `O = NULL`, то `ROLLBACK`, відповідь 404, кінець.
+9. Якщо `O.status = 'PAID'`, перехід до кроку 13.
+10. Якщо `E.status ∈ Failed`: якщо `O.status = 'PENDING'`, то `O.status := 'PAYMENT_FAILED'; O.version := O.version + 1; History(O.id, 'PENDING', 'PAYMENT_FAILED')`; перехід до кроку 13.
+11. Якщо `ToMinor(E.amount) ≠ O.amount_minor OR E.currency ≠ O.currency`, то `History(O.id, O.status, O.status, reason := 'AMOUNT_MISMATCH'); Alert('PAYMENT_MISMATCH', O.id)`; перехід до кроку 13.
+12. `From := O.status; O.status := 'PAID'; O.paid_at := Now; O.psp_payment_id := E.payment_id; O.version := O.version + 1; History(O.id, From, 'PAID'); OutboxInsert('PaymentConfirmed', aggregate_id := O.id)`.
+13. `CommitOk := COMMIT`. Якщо `CommitOk = TRUE`, то відповідь 200; інакше `ROLLBACK`, відповідь 500. Кінець.
+
+Мережевий запит до API LiqPay (крок 6) виконується до відкриття транзакції, щоб не утримувати блокування рядка. Кроки 7–13 повторно використовує `ReconcilePaymentsJob`: раз на хвилину він отримує статус замовлень `PENDING` (старших за 2 хв) і `EXPIRED` (за останні 24 год) через `LiqPayStatus` і передає результат у `ConfirmPaymentHandler`.
 
 ```mermaid
 graph TD
-  S(["Початок: PaymentWebhook.Handle(R)"])
-  IO1[/"Вхід: Sig := R.headers['X-PSP-Signature']; Ts := R.headers['X-PSP-Timestamp']; Body := R.rawBody"/]
-  D1{"Sig = NULL OR Ts = NULL ?"}
-  P1["Expected := HMAC_SHA256(Secret, Ts + '.' + Body)"]
-  D2{"NOT ConstTimeEqual(Expected, Sig) OR ABS(Now − Ts) > 300 ?"}
-  R401[/"Відповідь := 401 Unauthorized"/]
-  P2["E := ParseJson(Body)"]
-  D3{"E = NULL OR NOT ValidSchema(E) ?"}
+  S(["Початок: PaymentCallback.Handle(R)"])
+  IO1[/"Вхід: D := R.form['data']; Sig := R.form['signature']"/]
+  D1{"D = NULL OR Sig = NULL ?"}
   R400[/"Відповідь := 400 Bad Request"/]
-  P3["BEGIN TRANSACTION; Inserted := INSERT INTO psp_webhook_events(event_id) VALUES (E.eventId) ON CONFLICT DO NOTHING"]
-  D4{"Inserted = 0 ?"}
-  P4["ROLLBACK"]
-  R204[/"Відповідь := 204 No Content"/]
-  P5["O := SELECT * FROM orders WHERE psp_session_id = E.sessionId FOR UPDATE"]
-  D5{"O = NULL ?"}
-  R404[/"Відповідь := 404 Not Found"/]
-  D6{"O.status = 'PAID' ?"}
-  D7{"E.type = 'payment.failed' ?"}
-  D8{"O.status = 'PENDING' ?"}
-  P6["O.status := 'PAYMENT_FAILED'; O.version := O.version + 1; History(O.id, 'PENDING', 'PAYMENT_FAILED', reason := 'PSP_WEBHOOK')"]
-  D9{"E.amount.amountMinor ≠ O.amount_minor OR E.amount.currency ≠ O.currency ?"}
-  P7["History(O.id, O.status, O.status, reason := 'AMOUNT_MISMATCH'); Alert('PAYMENT_MISMATCH', O.id)"]
-  P8["From := O.status; O.status := 'PAID'; O.paid_at := Now; O.psp_payment_id := E.paymentId; O.version := O.version + 1"]
-  P9["History(O.id, From, 'PAID', reason := 'PSP_WEBHOOK'); OutboxInsert('PaymentConfirmed', aggregate_id := O.id)"]
-  P10["CommitOk := COMMIT"]
-  D10{"CommitOk = TRUE ?"}
-  P11["ROLLBACK"]
+  P1["Expected := Base64(SHA1(PrivateKey + D + PrivateKey))"]
+  D2{"NOT ConstTimeEqual(Expected, Sig) ?"}
+  R401[/"Відповідь := 401 Unauthorized"/]
+  P2["E := ParseJson(Base64Decode(D))"]
+  D3{"E = NULL OR NOT ValidSchema(E) ?"}
+  D4{"E.status ∈ Paid OR E.status ∈ Failed ?"}
+  R200[/"Відповідь := 200 OK"/]
+  D5{"E.status ∈ Paid ?"}
+  IO2[/"S := LiqPayStatus(E.order_id, timeout := 3 с)"/]
+  D6{"S = NULL ?"}
   R500[/"Відповідь := 500 Internal Server Error"/]
+  D7{"S.status ≠ E.status OR S.payment_id ≠ E.payment_id ?"}
+  P3["Alert('PSP_STATUS_MISMATCH', E.order_id)"]
+  P4["BEGIN TRANSACTION; Inserted := INSERT INTO psp_webhook_events(event_id) VALUES (E.payment_id + ':' + E.status) ON CONFLICT DO NOTHING"]
+  D8{"Inserted = 0 ?"}
+  P5["ROLLBACK"]
+  P6["O := SELECT * FROM orders WHERE id = E.order_id FOR UPDATE"]
+  D9{"O = NULL ?"}
+  P6b["ROLLBACK"]
+  R404[/"Відповідь := 404 Not Found"/]
+  D10{"O.status = 'PAID' ?"}
+  D11{"E.status ∈ Failed ?"}
+  D12{"O.status = 'PENDING' ?"}
+  P7["O.status := 'PAYMENT_FAILED'; O.version := O.version + 1; History(O.id, 'PENDING', 'PAYMENT_FAILED')"]
+  D13{"ToMinor(E.amount) ≠ O.amount_minor OR E.currency ≠ O.currency ?"}
+  P8["History(O.id, O.status, O.status, reason := 'AMOUNT_MISMATCH'); Alert('PAYMENT_MISMATCH', O.id)"]
+  P9["From := O.status; O.status := 'PAID'; O.paid_at := Now; O.psp_payment_id := E.payment_id; O.version := O.version + 1"]
+  P10["History(O.id, From, 'PAID'); OutboxInsert('PaymentConfirmed', aggregate_id := O.id)"]
+  P11["CommitOk := COMMIT"]
+  D14{"CommitOk = TRUE ?"}
+  P12["ROLLBACK"]
   E(["Кінець"])
 
   S --> IO1 --> D1
-  D1 -- "Так" --> R401
+  D1 -- "Так" --> R400
   D1 -- "Ні" --> P1 --> D2
   D2 -- "Так" --> R401
   D2 -- "Ні" --> P2 --> D3
   D3 -- "Так" --> R400
-  D3 -- "Ні" --> P3 --> D4
-  D4 -- "Так" --> P4 --> R204
-  D4 -- "Ні" --> P5 --> D5
-  D5 -- "Так" --> P4b["ROLLBACK"] --> R404
-  D5 -- "Ні" --> D6
-  D6 -- "Так" --> P10
+  D3 -- "Ні" --> D4
+  D4 -- "Ні" --> R200
+  D4 -- "Так" --> D5
+  D5 -- "Ні" --> P4
+  D5 -- "Так" --> IO2 --> D6
+  D6 -- "Так" --> R500
   D6 -- "Ні" --> D7
-  D7 -- "Так" --> D8
-  D8 -- "Так" --> P6 --> P10
-  D8 -- "Ні" --> P10
-  D7 -- "Ні" --> D9
-  D9 -- "Так" --> P7 --> P10
-  D9 -- "Ні" --> P8 --> P9 --> P10
-  P10 --> D10
-  D10 -- "Так" --> R204
-  D10 -- "Ні" --> P11 --> R500
-  R401 --> E
+  D7 -- "Так" --> P3 --> R401
+  D7 -- "Ні" --> P4
+  P4 --> D8
+  D8 -- "Так" --> P5 --> R200
+  D8 -- "Ні" --> P6 --> D9
+  D9 -- "Так" --> P6b --> R404
+  D9 -- "Ні" --> D10
+  D10 -- "Так" --> P11
+  D10 -- "Ні" --> D11
+  D11 -- "Так" --> D12
+  D12 -- "Так" --> P7 --> P11
+  D12 -- "Ні" --> P11
+  D11 -- "Ні" --> D13
+  D13 -- "Так" --> P8 --> P11
+  D13 -- "Ні" --> P9 --> P10 --> P11
+  P11 --> D14
+  D14 -- "Так" --> R200
+  D14 -- "Ні" --> P12 --> R500
   R400 --> E
-  R204 --> E
+  R401 --> E
+  R200 --> E
   R404 --> E
   R500 --> E
 ```
 
 | Крайовий випадок | Поведінка |
 | :--- | :--- |
-| Підроблений або застарілий запит | 401 до будь-якого звернення до БД. |
-| Повторна доставка вебхука | `Inserted = 0` → 204 без змін. |
+| Підроблений підпис | 401 до будь-якого звернення до БД. |
+| Повторне надсилання старого callback (replay) | Підпис дійсний, але пара `payment_id:status` уже є в `psp_webhook_events` → 200 без змін. |
+| Callback зі зміненим статусом за викраденим ключем | Серверна перевірка `action=status` не підтверджує статус → 401 і алерт. |
+| API LiqPay недоступний | 500; оплату підтвердить `ReconcilePaymentsJob` після відновлення API. |
+| Callback не надійшов (локальне розгортання без тунелю) | `ReconcilePaymentsJob` підтверджує оплату протягом 1 хв. |
+| Проміжний статус (`processing`, `wait_*`) | 200 без змін; фінальний статус надійде наступним callback. |
 | Оплата після `EXPIRED` | Замовлення переводиться в `PAID`: гроші списано, доступ має бути виданий. |
 | Сума не збігається | Статус не змінюється, запис `AMOUNT_MISMATCH` і алерт для ручного розгляду. |
-| Невідомий `sessionId` | 404; PSP повторює доставку за власною політикою. |
-| Помилка БД | Транзакція відкочується разом із записом `psp_webhook_events`, тому повторна доставка буде оброблена. |
-| Паралельні вебхуки одного замовлення | `SELECT … FOR UPDATE` серіалізує обробку. |
+| Невідомий `order_id` | 404 і запис у журнал. |
+| Помилка БД | Транзакція відкочується разом із записом `psp_webhook_events`, тому повторна обробка можлива. |
+| Паралельні callback одного замовлення | `SELECT … FOR UPDATE` серіалізує обробку. |
 
 ---
 
@@ -658,10 +684,10 @@ graph TD
 | Межа довіри | Вхідні дані | Основні загрози (STRIDE) | Рубіж захисту |
 | :--- | :--- | :--- | :--- |
 | Інтернет → API Gateway | HTTPS-запити браузера | Spoofing, DoS, Tampering | TLS 1.3, Rate Limiting, ліміт розміру тіла, заголовки безпеки |
-| PSP → API Gateway | Вебхук | Spoofing, Replay | HMAC-SHA256 + часова мітка ≤ 300 с, ідемпотентність за `eventId` |
+| PSP → API Gateway | Callback LiqPay | Spoofing, Replay | Підпис SHA1 з приватним ключем, серверна перевірка статусу `action=status`, ідемпотентність за `payment_id:status`, allowlist IP |
 | Gateway → мікросервіс | Запит з JWT | Elevation of Privilege, Information Disclosure (IDOR) | `JwtAuthGuard`, `RolesGuard`, перевірка власника ресурсу |
-| Мікросервіс → БД / Kafka / MinIO | SQL, події, S3 API | Tampering, Information Disclosure | Окремі облікові дані на сервіс, параметризовані запити, приватний bucket |
-| Браузер → MinIO | Presigned URL | Information Disclosure | Підпис S3 V4, строк дії 15 хв, лише `GET` одного об'єкта |
+| Мікросервіс → БД / Kafka / SeaweedFS | SQL, події, S3 API | Tampering, Information Disclosure | Окремі облікові дані на сервіс, параметризовані запити, приватний bucket |
+| Браузер → SeaweedFS | Presigned URL | Information Disclosure | Підпис S3 V4, строк дії 15 хв, лише `GET` одного об'єкта |
 
 ### 2.4.2. Автентифікація та керування сесіями
 
@@ -702,7 +728,7 @@ Access token зберігається лише в пам'яті SPA (не в `lo
 - Заголовки безпеки (`helmet` + Nginx): `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`; заголовок `Server` і `X-Powered-By` вимкнено.
 - CORS: SPA і API обслуговуються з одного origin, тому крос-доменні запити заборонені; дозволений лише явний перелік origin з конфігурації, без `*` і без `credentials` для сторонніх доменів.
 - `GlobalExceptionFilter` не повертає stack trace, SQL-повідомлення і назви внутрішніх сервісів.
-- Контейнери запускаються від непривілейованого користувача (`USER node`), з `read_only: true` файловою системою та `cap_drop: [ALL]`; порти БД, Kafka, Redis, MinIO не публікуються назовні Docker-мережі.
+- Контейнери запускаються від непривілейованого користувача (`USER node`), з `read_only: true` файловою системою та `cap_drop: [ALL]`; порти БД, Kafka, Redis, SeaweedFS не публікуються назовні Docker-мережі.
 - SSRF (A10): сервіси не виконують запитів за URL, отриманими від клієнта; адреса PSP задана в конфігурації, presigned URL генерується сервером.
 
 ### 2.4.6. Керування секретами
@@ -710,9 +736,9 @@ Access token зберігається лише в пам'яті SPA (не в `lo
 | Секрет | Зберігання | Ротація |
 | :--- | :--- | :--- |
 | Приватний ключ JWT (RSA 2048) | Docker secret `/run/secrets/jwt_private_key`, доступний лише Identity Service | 90 діб, через `kid` |
-| Секрет HMAC вебхука PSP | Docker secret Order Service | За регламентом PSP |
+| Приватний ключ LiqPay (підпис checkout і callback) | Docker secret Order Service | При компрометації, через кабінет LiqPay |
 | Паролі БД (окремий користувач на сервіс, лише права на власну схему) | Docker secrets | При компрометації |
-| Ключі доступу MinIO | Docker secrets; Course — права запису, Access — лише читання та підпис URL | 90 діб |
+| Ключі доступу SeaweedFS (S3) | Docker secrets; Course — права запису, Access — лише читання та підпис URL | 90 діб |
 
 Секрети не зберігаються в Git: `.env` додано до `.gitignore`, у репозиторії — лише `.env.example`. GitHub Secret Scanning і `gitleaks` у CI блокують коміт із ключем.
 
@@ -745,7 +771,7 @@ Access token зберігається лише в пам'яті SPA (не в `lo
 | A05 Security Misconfiguration | Заголовки безпеки, закритий CORS, non-root контейнери, без stack trace | [2.4.5](#245-захист-периметра-та-конфігурація) |
 | A06 Vulnerable and Outdated Components | Dependabot, Trivy, фіксовані версії образів | [2.4.8](#248-безпека-ланцюга-постачання) |
 | A07 Identification and Authentication Failures | Ліміт входів, блокування облікового запису, ротація refresh token | [2.4.2](#242-автентифікація-та-керування-сесіями) |
-| A08 Software and Data Integrity Failures | HMAC-підпис вебхука, `npm ci` з lock-файлом | [2.4.1](#241-межі-довіри-та-поверхня-атаки), [2.4.8](#248-безпека-ланцюга-постачання) |
+| A08 Software and Data Integrity Failures | Підпис callback і серверна перевірка статусу платежу, `npm ci` з lock-файлом | [2.4.1](#241-межі-довіри-та-поверхня-атаки), [2.4.8](#248-безпека-ланцюга-постачання) |
 | A09 Security Logging and Monitoring Failures | Аудит-лог, `correlationId`, алерти Prometheus | [2.4.7](#247-аудит-логування) |
 | A10 Server-Side Request Forgery | Немає запитів за URL від клієнта | [2.4.5](#245-захист-периметра-та-конфігурація) |
 
@@ -766,7 +792,7 @@ Access token зберігається лише в пам'яті SPA (не в `lo
 | `GET /catalog/courses/{courseId}` | Web SPA → Catalog Query Service | — | 200 | 400, 404, 429, 500 | [SRS-FUN-12](./srs.md#srs-fun-12) |
 | `POST /orders` | Web SPA → Order Service | JWT, роль `STUDENT`; заголовок `Idempotency-Key` | 201 / 200 (повтор) | 400, 401, 403, 404, 409, 413, 429, 500, 502 | [SRS-FUN-13…16](./srs.md#srs-fun-13) |
 | `GET /orders/{orderId}` | Web SPA → Order Service | JWT, власник замовлення | 200 | 400, 401, 403, 404, 429, 500 | [SRS-FUN-13](./srs.md#srs-fun-13) |
-| `POST /webhooks/psp` | PSP → Order Service | HMAC-SHA256 (`X-PSP-Signature`, `X-PSP-Timestamp`) | 204 | 400, 401, 403, 404, 413, 429, 500 | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
+| `POST /webhooks/psp` | PSP (LiqPay) → Order Service | Підпис `signature` у тілі форми | 200 | 400, 401, 403, 404, 413, 429, 500 | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
 | `GET /access/courses` | Web SPA → Access Service | JWT | 200 | 400, 401, 429, 500 | [SRS-FUN-24](./srs.md#srs-fun-24) |
 | `POST /access/courses/{courseId}/assets/{assetId}/download-url` | Web SPA → Access Service | JWT, активний Access Grant | 201 | 400, 401, 403, 404, 429, 500 | [SRS-FUN-23](./srs.md#srs-fun-23) |
 
@@ -776,7 +802,7 @@ Access token зберігається лише в пам'яті SPA (не в `lo
 - Гроші — об'єкт `Money { amountMinor: int32, currency: ISO 4217 }`; узгоджено з `*_minor` у БД.
 - `POST /orders` ідемпотентний за `Idempotency-Key`: повторний запит повертає 200 із наявним замовленням.
 - Пагінація — курсорна (`cursor`, `limit` ≤ 50), без `OFFSET`, що узгоджено з ZSET-індексами Redis.
-- `securitySchemes`: `bearerAuth` (JWT RS256), `refreshCookie` (cookie `refresh_token`) і `pspSignature` (HMAC вебхука). Ендпоінти каталогу, реєстрації та входу публічні (`security: []`).
+- `securitySchemes`: `bearerAuth` (JWT RS256), `refreshCookie` (cookie `refresh_token`) і `pspSignature` (підпис callback LiqPay у полі `signature`). Ендпоінти каталогу, реєстрації та входу публічні (`security: []`).
 - Для замовлення іншого користувача `GET /orders/{orderId}` повертає 404, а не 403, щоб не розкривати факт його існування; 403 означає лише недостатню роль.
 
 ### 2.5.3. Асинхронні контракти (доменні події Kafka)
@@ -784,6 +810,7 @@ Access token зберігається лише в пам'яті SPA (не в `lo
 | Подія | Топік, ключ | Продюсер → Консюмери | Поля `payload` |
 | :--- | :--- | :--- | :--- |
 | `CourseUpserted` | `course.events`, `courseId` | Course → Catalog Query, Order, Access | `courseId`, `version`, `title`, `authorId`, `category`, `tags[]`, `priceMinor`, `currency`, `status`, `publishedAt`, `assets[] {assetId, objectKey, contentType}` |
+| `AccessGranted` | `access.events`, `userId` | Access → (адмін-панель, сповіщення) | `grantId`, `userId`, `courseId`, `orderId`, `grantedAt` |
 | `OrderCreated` | `order.events`, `orderId` | Order → (аналітика, резерв) | `orderId`, `userId`, `courseId`, `amountMinor`, `currency`, `createdAt` |
 | `PaymentConfirmed` | `order.events`, `orderId` | Order → Access | `orderId`, `userId`, `courseId`, `amountMinor`, `currency`, `paidAt` |
 
@@ -802,7 +829,7 @@ Access token зберігається лише в пам'яті SPA (не в `lo
 | API-REQ-05 | `GET` | `/catalog/courses/{courseId}` | Catalog Query Service | path: `courseId` | 200 `CourseDetails` | — | [SRS-FUN-12](./srs.md#srs-fun-12) |
 | API-REQ-06 | `POST` | `/orders` | Order Service | header `Idempotency-Key`; `CreateOrderRequest {courseId}` | 201 / 200 `CreateOrderResponse` | JWT, роль `STUDENT` | [SRS-FUN-13…16](./srs.md#srs-fun-13) |
 | API-REQ-07 | `GET` | `/orders/{orderId}` | Order Service | path: `orderId` | 200 `Order` | JWT, власник | [SRS-FUN-13](./srs.md#srs-fun-13) |
-| API-REQ-08 | `POST` | `/webhooks/psp` | Order Service | headers `X-PSP-Signature`, `X-PSP-Timestamp`; `PspWebhookEvent` | 204 | HMAC-SHA256 | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
+| API-REQ-08 | `POST` | `/webhooks/psp` | Order Service | форма `LiqPayCallback {data, signature}` | 200 | Підпис SHA1 + `action=status` | [SRS-FUN-17](./srs.md#srs-fun-17), [SRS-FUN-27](./srs.md#srs-fun-27) |
 | API-REQ-09 | `GET` | `/access/courses` | Access Service | query: `cursor`, `limit` | 200 `AccessGrantPage` | JWT | [SRS-FUN-24](./srs.md#srs-fun-24) |
 | API-REQ-10 | `POST` | `/access/courses/{courseId}/assets/{assetId}/download-url` | Access Service | path: `courseId`, `assetId` | 201 `DownloadUrl` | JWT + активний Access Grant | [SRS-FUN-23](./srs.md#srs-fun-23) |
 
@@ -830,7 +857,7 @@ Access token зберігається лише в пам'яті SPA (не в `lo
 | API-REQ-05 | 1 KB | `api`: 20 req/s на IP | same-origin | — | Публічні дані; лише курси зі статусом `PUBLISHED` |
 | API-REQ-06 | 1 KB | `api`: 20 req/s на IP | same-origin | — | `userId` береться з JWT, а не з тіла |
 | API-REQ-07 | 1 KB | `api`: 20 req/s на IP | same-origin | — | `WHERE id = :orderId AND user_id = :sub`; чуже замовлення → 404 |
-| API-REQ-08 | 64 KB | `psp`: allowlist IP-адрес PSP, 50 req/s | не застосовується (server-to-server) | — | Замовлення шукається за `sessionId`, який видав PSP |
+| API-REQ-08 | 64 KB | `psp`: allowlist IP-адрес PSP, 50 req/s | не застосовується (server-to-server) | — | Замовлення шукається за `order_id` з підписаних даних і підтверджується запитом статусу |
 | API-REQ-09 | 1 KB | `api`: 20 req/s на IP | same-origin | курсорна, `limit` 1…50 (типово 20) | `WHERE user_id = :sub` |
 | API-REQ-10 | 1 KB | `api`: 20 req/s на IP | same-origin | — | Активний Access Grant `(sub, courseId)` і належність `assetId` курсу; інакше 403 / 404 |
 
@@ -851,21 +878,22 @@ sequenceDiagram
   participant GW as API Gateway (Nginx)
   participant OS as Order Service
   participant DB as order_db
-  participant PSP as PSP
+  participant PSP as LiqPay
   participant K as Kafka
   participant AS as Access Service
 
   S->>GW: POST /api/v1/orders {courseId}, Idempotency-Key (≤ 1 KB)
   GW->>OS: перевірка limit_req, client_max_body_size, X-Correlation-Id
   OS->>DB: BEGIN, INSERT orders (PENDING), INSERT outbox (OrderCreated), COMMIT
-  OS->>PSP: створення checkout-сесії (timeout 3 с)
-  PSP-->>OS: sessionId, checkoutUrl
+  OS->>OS: data, signature, checkoutUrl (локально)
   OS-->>S: 201 {orderId, status: PENDING, checkoutUrl}
   S->>PSP: введення платіжних даних (redirect)
-  PSP->>GW: POST /api/v1/webhooks/psp (HMAC, ≤ 64 KB)
+  PSP->>GW: POST /api/v1/webhooks/psp (data, signature, ≤ 64 KB)
   GW->>OS: allowlist IP PSP
+  OS->>PSP: action=status (timeout 3 с)
+  PSP-->>OS: status: success
   OS->>DB: PENDING → PAID, INSERT outbox (PaymentConfirmed)
-  OS-->>PSP: 204
+  OS-->>PSP: 200
   OS->>K: OutboxRelay: PaymentConfirmed (order.events)
   K->>AS: PaymentConfirmed
   AS->>AS: processed_events + INSERT access_grants
@@ -924,7 +952,7 @@ sequenceDiagram
 - PRE-1. Студент автентифікований: має дійсний access token з роллю `STUDENT` (UC-06).
 - PRE-2. Курс має статус `PUBLISHED`, і його знімок ціни є в `order_db.course_snapshot`.
 - PRE-3. Студент не має активного Access Grant на курс і замовлення `PENDING` на цей курс.
-- PRE-4. PSP доступний у sandbox-режимі; секрет HMAC налаштовано.
+- PRE-4. Налаштовано sandbox-ключі LiqPay (або `PAYMENT_PROVIDER=emulator`); `server_url` доступний ззовні через тунель, інакше оплату підтверджує `ReconcilePaymentsJob` ([ADR-004](./adr/0004-payment-provider-liqpay.md)).
 
 **Основний успішний сценарій (Happy Path).**
 
@@ -934,9 +962,9 @@ sequenceDiagram
 | 2 | — | API Gateway перевіряє ліміт 20 req/s, розмір тіла ≤ 1 KB і додає `X-Correlation-Id`. `JwtAuthGuard` перевіряє підпис RS256, `RolesGuard` — роль `STUDENT`. |
 | 3 | — | `ValidationPipe` перевіряє DTO. `CreateOrderHandler` читає ціну з `course_snapshot` і перевіряє, що в студента немає доступу та активного замовлення. |
 | 4 | — | В одній транзакції: `INSERT orders` (статус `PENDING`, ціна, `expires_at = now + 30 хв`, `client_request_id`), `INSERT order_status_history`, `INSERT outbox (OrderCreated)`; `COMMIT`. |
-| 5 | — | `PspPaymentAdapter` створює checkout-сесію (timeout 3 с), зберігає `psp_session_id` і повертає **201** `{id, status: PENDING, price, expiresAt, checkoutUrl}` із заголовком `Location`. |
+| 5 | — | `PspPaymentAdapter` локально формує `data`, `signature` і посилання на сторінку оплати LiqPay (`order_id` = ідентифікатор замовлення) та повертає **201** `{id, status: PENDING, price, expiresAt, checkoutUrl}` із заголовком `Location`. |
 | 6 | Студента переадресовано на `checkoutUrl`; він вводить платіжні дані на сторінці PSP. | Дані картки не проходять через систему ([SRS-NFR-SEC-07](./srs.md#srs-nfr-sec-07)). |
-| 7 | PSP надсилає вебхук `payment.succeeded`. | `PspSignatureGuard` перевіряє HMAC-SHA256 і часову мітку (≤ 300 с). `ConfirmPaymentHandler` (алгоритм [А3](#2333-алгоритм-а3-обробка-вебхука-psp)) переводить замовлення `PENDING → PAID`, пише історію та `PaymentConfirmed` в Outbox; відповідь **204**. |
+| 7 | LiqPay надсилає callback (`data`, `signature`) зі статусом `success` (`sandbox` у тестовому режимі). | `PspSignatureGuard` перевіряє підпис. `ConfirmPaymentHandler` (алгоритм [А3](#2333-алгоритм-а3-обробка-callback-liqpay)) підтверджує статус запитом `action=status`, переводить замовлення `PENDING → PAID`, пише історію та `PaymentConfirmed` в Outbox; відповідь **200**. |
 | 8 | — | `OutboxRelay` публікує `PaymentConfirmed` у `order.events`. Access Service ідемпотентно створює Access Grant (алгоритм [А2](#2332-алгоритм-а2-idempotent-consumer-з-retry-та-dlq)). |
 | 9 | PSP повертає студента на сторінку SPA. | SPA кожні 2 с опитує `GET /api/v1/orders/{orderId}`; після відповіді **200** `{status: PAID}` показує курс у розділі «Мої курси» та видаляє `Idempotency-Key`. |
 
@@ -963,10 +991,10 @@ sequenceDiagram
 | EF-02 | Курс уже куплено або є інше замовлення `PENDING` | Крок 3 | **409** `application/problem+json`; SPA пропонує перейти до «Мої курси». | Транзакція не відкривалась. |
 | EF-03 | Курс не знайдено або не опубліковано | Крок 3 | **404**. | Транзакція не відкривалась. |
 | EF-04 | Помилка БД під час транзакції | Крок 4 | **500** без деталей; помилка з `correlationId` у лозі. | `ROLLBACK`: замовлення та подія Outbox не зберігаються, PSP не викликається. Повтор з тим самим ключем безпечний. |
-| EF-05 | PSP недоступний або timeout після 2 повторів | Крок 5 | **502**; SPA пропонує повторити спробу. | Замовлення вже збережено з `psp_session_id = NULL`. Повтор з тим самим ключем (AF-01) повторно створює checkout-сесію; без повтору UC-13 переведе замовлення в `EXPIRED` через 30 хв. |
-| EF-06 | PSP відхилив платіж (`payment.failed`) | Крок 7 | `PENDING → PAYMENT_FAILED` ([SRS-FUN-27](./srs.md#srs-fun-27)); **204**. SPA показує «Оплату відхилено» і дозволяє нове замовлення з новим ключем. | Доступ не видається; подія `PaymentConfirmed` не створюється. |
-| EF-07 | Невірний підпис або часова мітка старша за 300 с | Крок 7 | **401**; запис в аудит-лог. | Стан замовлення не змінюється; PSP повторює доставку. |
-| EF-08 | Сума або валюта у вебхуку не збігається із замовленням | Крок 7 | Статус не змінюється; запис `AMOUNT_MISMATCH` в історії, алерт адміністратору; **204**. | Ручне повернення коштів через PSP. |
+| EF-05 | API LiqPay недоступний під час перевірки статусу | Крок 7 | **500**; замовлення залишається `PENDING`, SPA продовжує опитування. | Компенсація: `ReconcilePaymentsJob` підтверджує оплату після відновлення API, зокрема для замовлень, що вже перейшли в `EXPIRED`. |
+| EF-06 | LiqPay відхилив платіж (статус `failure` або `error`) | Крок 7 | `PENDING → PAYMENT_FAILED` ([SRS-FUN-27](./srs.md#srs-fun-27)); **200**. SPA показує «Оплату відхилено» і дозволяє нове замовлення з новим ключем. | Доступ не видається; подія `PaymentConfirmed` не створюється. |
+| EF-07 | Невірний підпис або статус не підтверджено запитом `action=status` | Крок 7 | **401**; запис в аудит-лог і алерт. | Стан замовлення не змінюється. |
+| EF-08 | Сума або валюта у вебхуку не збігається із замовленням | Крок 7 | Статус не змінюється; запис `AMOUNT_MISMATCH` в історії, алерт адміністратору; **200**. | Ручне повернення коштів через PSP. |
 | EF-09 | Kafka недоступна | Крок 8 | Замовлення `PAID`, подія чекає в Outbox; SPA показує «Оплату отримано, доступ буде надано найближчим часом». | Компенсація не потрібна: `OutboxRelay` опублікує подію після відновлення брокера ([SRS-NFR-REL-01](./srs.md#srs-nfr-rel-01)). |
 
 ### 2.6.4. Специфікація UC-02 «Отримати матеріал курсу»
@@ -975,7 +1003,7 @@ sequenceDiagram
 | :--- | :--- |
 | Первинний актор | Студент |
 | Мета | Відкрити або завантажити файл уроку придбаного курсу |
-| Задіяні контейнери | Web SPA, API Gateway, Catalog Query Service, Access Service, `access_db`, MinIO |
+| Задіяні контейнери | Web SPA, API Gateway, Catalog Query Service, Access Service, `access_db`, SeaweedFS |
 | Маршрути API | API-REQ-09, API-REQ-05, API-REQ-10 |
 
 **Передумови.**
@@ -994,7 +1022,7 @@ sequenceDiagram
 | 4 | — | Gateway перевіряє ліміт; `JwtAuthGuard` — токен; `ValidationPipe` — формат UUID обох параметрів. |
 | 5 | — | `«include»` UC-15: Access Service перевіряє активний Access Grant `(sub, courseId)` і належність `assetId` курсу в `asset_snapshot`. |
 | 6 | — | Генерує presigned URL `GET` (підпис S3 V4, строк 900 с) для `object_key`, пише подію в аудит-лог і повертає **201** `{url, expiresAt}`. |
-| 7 | Браузер відкриває файл за посиланням. | MinIO перевіряє підпис і строк дії та віддає файл напряму, без навантаження на мікросервіси. |
+| 7 | Браузер відкриває файл за посиланням. | SeaweedFS перевіряє підпис і строк дії та віддає файл напряму, без навантаження на мікросервіси. |
 
 **Постумови.**
 
@@ -1008,7 +1036,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- | :--- |
 | AF-01 | Курсів більше, ніж уміщує сторінка | Крок 1 | 1a. Відповідь містить `nextCursor`. 1b. SPA під час прокручування запитує наступну сторінку з `cursor`. | Крок 2 |
 | AF-02 | Курс щойно оплачено, Access Grant ще не створено | Крок 1 | 1a. Курсу немає в переліку, але останнє замовлення має статус `PAID`. 1b. SPA показує «Доступ надається» і повторює запит через 2 с. | Крок 1 |
-| AF-03 | Строк дії посилання минув до завантаження | Крок 7 | 7a. MinIO повертає 403 `Request has expired`. 7b. SPA автоматично запитує нове посилання. | Крок 3 |
+| AF-03 | Строк дії посилання минув до завантаження | Крок 7 | 7a. Сховище повертає 403 `Request has expired`. 7b. SPA автоматично запитує нове посилання. | Крок 3 |
 
 **Потоки винятків.**
 
@@ -1018,7 +1046,7 @@ sequenceDiagram
 | EF-02 | Немає активного Access Grant (не куплено або `REVOKED`) | Крок 5 | **403** `application/problem+json`; запис в аудит-лог. | Посилання не генерується. |
 | EF-03 | Файл не належить курсу або не існує | Крок 5 | **404**. | Посилання не генерується. |
 | EF-04 | Перевищено ліміт запитів | Крок 4 | **429** з `Retry-After`; SPA повторює запит після паузи. | Стан не змінювався. |
-| EF-05 | MinIO недоступний | Крок 7 | Підпис URL формується локально, тому крок 6 успішний; на кроці 7 браузер отримує помилку, SPA показує «Сховище тимчасово недоступне». | Не потрібен: операція не змінює даних. |
+| EF-05 | SeaweedFS недоступний | Крок 7 | Підпис URL формується локально, тому крок 6 успішний; на кроці 7 браузер отримує помилку, SPA показує «Сховище тимчасово недоступне». | Не потрібен: операція не змінює даних. |
 
 ---
 
@@ -1124,7 +1152,7 @@ erDiagram
   COURSE_ASSETS {
     uuid id PK
     uuid lesson_id FK
-    varchar(512) object_key UK "ключ у MinIO"
+    varchar(512) object_key UK "ключ у SeaweedFS"
     varchar(100) content_type
     bigint size_bytes
     char(64) checksum_sha256
@@ -1154,7 +1182,7 @@ erDiagram
 | `courses.version` | int | NOT NULL | Збільшується при кожній зміні; передається в `CourseUpserted.version`. |
 | `course_tags` | (uuid, int) | PK (`course_id`, `tag_id`) | Зв'язок M:N курсів і тегів. |
 | `lessons.position` | smallint | UNIQUE (`course_id`, `position`) | Порядок уроків. |
-| `course_assets.object_key` | varchar(512) | UNIQUE | Ключ об'єкта в MinIO ([SRS-FUN-08](./srs.md#srs-fun-08)). |
+| `course_assets.object_key` | varchar(512) | UNIQUE | Ключ об'єкта в SeaweedFS ([SRS-FUN-08](./srs.md#srs-fun-08)). |
 | `outbox.*` | — | INDEX (`published_at`, `next_attempt_at`) WHERE `published_at` IS NULL | Transactional Outbox; структура ідентична в `order_db`. |
 
 ### 2.7.3. order_db (Order Service — Command side)
@@ -1171,7 +1199,6 @@ erDiagram
     order_status status "ENUM: PENDING, PAID, EXPIRED, PAYMENT_FAILED"
     int amount_minor "CHECK >= 0"
     char(3) currency
-    varchar(255) psp_session_id UK "NULL"
     varchar(255) psp_payment_id "NULL"
     timestamptz expires_at "created_at + 30 хв"
     timestamptz paid_at "NULL"
@@ -1184,7 +1211,7 @@ erDiagram
     uuid order_id FK
     order_status from_status "NULL для першого запису"
     order_status to_status
-    varchar(50) reason "CREATED, PSP_WEBHOOK, TTL, AMOUNT_MISMATCH"
+    varchar(50) reason "CREATED, PSP_CALLBACK, RECONCILE, TTL, AMOUNT_MISMATCH"
     timestamptz changed_at
   }
   COURSE_SNAPSHOT {
@@ -1222,7 +1249,7 @@ erDiagram
 | `orders.client_request_id` | uuid | UNIQUE (`user_id`, `client_request_id`) | Значення заголовка `Idempotency-Key`. |
 | `orders.status` | order_status | NOT NULL | `PENDING`, `PAID`, `EXPIRED`, `PAYMENT_FAILED`. |
 | `orders.amount_minor`, `currency` | int, char(3) | CHECK ≥ 0 | Ціна на момент покупки. Навмисна копія з `course_snapshot`, а не надлишковість: ціна курсу може змінитися після покупки. |
-| `orders.psp_session_id` | varchar(255) | UNIQUE, NULL | Пошук замовлення у вебхуку ([А3](#2333-алгоритм-а3-обробка-вебхука-psp)). |
+| `orders.psp_payment_id` | varchar(255) | NULL | Ідентифікатор платежу LiqPay; замовлення знаходиться за власним `id`, який передається в LiqPay як `order_id` ([А3](#2333-алгоритм-а3-обробка-callback-liqpay)). |
 | `orders.expires_at` | timestamptz | NOT NULL | `created_at` + 30 хв ([SRS-FUN-18](./srs.md#srs-fun-18)). |
 | — | — | UNIQUE (`user_id`, `course_id`) WHERE `status` = `'PENDING'` | Частковий індекс: не більше одного активного замовлення на курс ([SRS-FUN-14](./srs.md#srs-fun-14)). |
 | `order_status_history` | — | FK → `orders.id` | Аудит-лог переходів станів. |
@@ -1334,7 +1361,7 @@ classDiagram
 | course_db, order_db | `outbox (next_attempt_at) WHERE published_at IS NULL` | B-tree, partial | Вибірка Outbox Relay без сканування опублікованих записів ([А1](#2331-алгоритм-а1-outbox-relay)) |
 | order_db | `orders (user_id, course_id) WHERE status = 'PENDING'` UNIQUE | B-tree, partial | [SRS-FUN-14](./srs.md#srs-fun-14) |
 | order_db | `orders (status, expires_at) WHERE status = 'PENDING'` | B-tree, partial | `ExpireOrdersJob` ([SRS-FUN-18](./srs.md#srs-fun-18)) |
-| order_db | `orders (psp_session_id)` UNIQUE | B-tree | Пошук замовлення у вебхуку ([А3](#2333-алгоритм-а3-обробка-вебхука-psp)) |
+| order_db | `orders (status, created_at) WHERE status IN ('PENDING', 'EXPIRED')` | B-tree, partial | Вибірка `ReconcilePaymentsJob` ([ADR-004](./adr/0004-payment-provider-liqpay.md)) |
 | access_db | `access_grants (user_id, course_id)` UNIQUE | B-tree | Перевірка доступу перед видачею URL ([SRS-FUN-23](./srs.md#srs-fun-23)) |
 | access_db | `asset_snapshot (course_id)` | B-tree | Перелік файлів курсу |
 
@@ -1344,7 +1371,7 @@ GIN та векторні індекси (HNSW) не застосовуютьс�
 
 ## 2.8. Інтеграційний аудит, верифікація та трасування
 
-Проведено наскрізну перевірку узгодженості артефактів: моделі даних ([2.7](#27-проєктування-та-моделювання-баз-даних)), API-контракту ([2.5](#25-специфікація-міжсервісних-контрактів-api), [openapi.yaml](./api/openapi.yaml)), алгоритмів ([2.3.3](#233-алгоритми-критичних-вузлів)), моделі безпеки ([2.4](#24-безпека-застосунку-appsec)) та сценаріїв використання ([2.6](#26-моделювання-сценаріїв-використання-use-cases)). Розбіжності 1–6 виявлено під час проєктування даних і алгоритмів, 7–10 — під час консолідації розділу.
+Проведено наскрізну перевірку узгодженості артефактів: моделі даних ([2.7](#27-проєктування-та-моделювання-баз-даних)), API-контракту ([2.5](#25-специфікація-міжсервісних-контрактів-api), [openapi.yaml](./api/openapi.yaml)), алгоритмів ([2.3.3](#233-алгоритми-критичних-вузлів)), моделі безпеки ([2.4](#24-безпека-застосунку-appsec)) та сценаріїв використання ([2.6](#26-моделювання-сценаріїв-використання-use-cases)). Розбіжності 1–6 виявлено під час проєктування даних і алгоритмів, 7–10 — під час консолідації розділу, 11–12 — під час підготовки до реалізації.
 
 ### 2.8.1. Виявлені та усунені розбіжності
 
@@ -1360,16 +1387,18 @@ GIN та векторні індекси (HNSW) не застосовуютьс�
 | 8 | Security → API | Rate Limiting Gateway діє на всі маршрути, але 429 було задокументовано лише для 4 із 7 операцій; ліміт розміру тіла не мав коду відповіді. | Відповідь 429 з `Retry-After` додано до всіх операцій, 413 `PayloadTooLarge` — до всіх `POST` із тілом. |
 | 9 | Security (IDOR) → API | `GET /orders/{orderId}` повертав 403 для чужого замовлення, тобто підтверджував його існування. | Чуже замовлення → 404; 403 — лише для недостатньої ролі ([2.4.3](#243-авторизація-rbac-та-захист-від-idor)). |
 | 10 | Architecture → API | Gateway приймає вебхук лише з IP-адрес PSP, але відповідь 403 не була описана в контракті. | До `POST /webhooks/psp` додано 403; IP-allowlist задокументовано в [2.5.5](#255-потоки-даних-та-політики-периметра-data-flows). |
+| 11 | Architecture → API / Logic / Data | Обраний провайдер LiqPay передає callback формою `data` + `signature` (SHA1) без часової мітки та знаходить замовлення за `order_id`, а контракт і А3 описували JSON з HMAC-SHA256 і пошук за `sessionId`. | [ADR-004](./adr/0004-payment-provider-liqpay.md): новий контракт API-REQ-08, переписаний А3 із серверною перевіркою статусу, `ReconcilePaymentsJob`; поле `orders.psp_session_id` вилучено. |
+| 12 | Architecture → Supply chain | MinIO Community Edition більше не підтримується, що суперечить [SRS-NFR-SEC-08](./srs.md#srs-nfr-sec-08). | [ADR-003](./adr/0003-object-storage-seaweedfs.md): SeaweedFS (S3 API) без змін моделі даних і API. |
 
 ### 2.8.2. Матриця перехресної відповідності
 
 | Сутність / атрибут | БД | API | Алгоритм |
 | :--- | :--- | :--- | :--- |
 | Ідентифікатори | `uuid` | `string, format: uuid` | `E.orderId`, `O.id` |
-| Сума та валюта | `amount_minor int`, `currency char(3)` | `Money.amountMinor int32`, `currency ^[A-Z]{3}$` | А3, крок 9 |
-| Статус замовлення | ENUM `order_status` (4 значення) | `OrderStatus` (4 значення) | А3, кроки 7–10 |
+| Сума та валюта | `amount_minor int`, `currency char(3)` | `Money.amountMinor int32`; у LiqPay — десяткове `amount` (`ToMinor`) | А3, крок 11 |
+| Статус замовлення | ENUM `order_status` (4 значення) | `OrderStatus` (4 значення) | А3, кроки 9–12 |
 | Дата й час | `timestamptz` | `string, format: date-time` | `Now`, `paid_at` |
-| Ідемпотентність вебхука | `psp_webhook_events.event_id` | `PspWebhookEvent.eventId` | А3, крок 5 |
+| Ідемпотентність callback | `psp_webhook_events.event_id` = `payment_id:status` | `LiqPayCallback.data` → `payment_id`, `status` | А3, крок 7 |
 | Ідемпотентність події | `processed_events.event_id` = `outbox.id` | конверт події `eventId` | А1 → А2, крок 5 |
 | Доступ до файлу | `access_grants`, `asset_snapshot` | `download-url`, 403 без доступу | — |
 
@@ -1390,7 +1419,7 @@ GIN та векторні індекси (HNSW) не застосовуютьс�
 | Кожна категорія OWASP Top 10:2021 має щонайменше один захід | Пройдено ([2.4.9](#249-відповідність-owasp-top-102021)) |
 | Markdown-документація проходить `markdownlint` | Пройдено (GitHub Actions `docs-linter`) |
 
-**Висновок.** Критичних блокерів (showstoppers) не виявлено; специфікації Розділу 2 узгоджені та готові до реалізації в Розділі 3. Залишкові ризики, винесені на етап реалізації: вибір конкретного PSP і перевірка формату його підпису; навантажувальна перевірка `ZINTERSTORE` для комбінованих фільтрів каталогу при 600 RPS ([SRS-NFR-PERF-02](./srs.md#srs-nfr-perf-02)); специфікація адміністративного API та API автора (`openapi-admin.yaml`); відмовостійкість Kafka з одним брокером у середовищі [SRS-NFR-ENV-01](./srs.md#srs-nfr-env-01).
+**Висновок.** Критичних блокерів (showstoppers) не виявлено; специфікації Розділу 2 узгоджені та готові до реалізації в Розділі 3. Залишкові ризики, винесені на етап реалізації: доставка callback LiqPay на локальне розгортання (тунель або `ReconcilePaymentsJob`, [ADR-004](./adr/0004-payment-provider-liqpay.md)); навантажувальна перевірка `ZINTERSTORE` для комбінованих фільтрів каталогу при 600 RPS ([SRS-NFR-PERF-02](./srs.md#srs-nfr-perf-02)); специфікація адміністративного API та API автора (`openapi-admin.yaml`); відмовостійкість Kafka з одним брокером у середовищі [SRS-NFR-ENV-01](./srs.md#srs-nfr-env-01).
 
 ### 2.8.4. Матриця трасування «Вимога → Архітектурний елемент»
 
@@ -1407,7 +1436,7 @@ GIN та векторні індекси (HNSW) не застосовуютьс�
 | [SRS-FUN-18](./srs.md#srs-fun-18) | Order Service | ExpireOrdersJob; UC-13 | — |
 | [SRS-FUN-19](./srs.md#srs-fun-19) | Order Service, Kafka | OutboxRelay, KafkaProducerAdapter | [ADR-001](./adr/0001-choice-of-technology.md) |
 | [SRS-FUN-22](./srs.md#srs-fun-22) | Access Service, access_db | — | [ADR-001](./adr/0001-choice-of-technology.md) |
-| [SRS-FUN-23](./srs.md#srs-fun-23) | Access Service, MinIO | API-REQ-10; UC-02, UC-15 | — |
+| [SRS-FUN-23](./srs.md#srs-fun-23) | Access Service, SeaweedFS | API-REQ-10; UC-02, UC-15 | — |
 | [SRS-NFR-SEC-03](./srs.md#srs-nfr-sec-03) | Identity Service | Argon2id ([2.4.2](#242-автентифікація-та-керування-сесіями)) | — |
 | [SRS-NFR-SEC-04](./srs.md#srs-nfr-sec-04) | API Gateway | Зони `limit_req` `api`, `auth`, `psp` ([2.5.5](#255-потоки-даних-та-політики-периметра-data-flows)) | — |
 | [SRS-NFR-SEC-05](./srs.md#srs-nfr-sec-05) | Order Service | PspSignatureGuard | — |
@@ -1421,10 +1450,10 @@ GIN та векторні індекси (HNSW) не застосовуютьс�
 ## Висновки до розділу 2
 
 1. На основі драйверів SRS (асиметричне навантаження 80/20, p95 ≤ 120 мс для читання, 0 втрачених подій, ізоляція відмов) обґрунтовано гібридний архітектурний стиль: мікросервіси за bounded contexts, асинхронна взаємодія через Apache Kafka та CQRS із read-моделлю в Redis. Порівняння з модульним монолітом і синхронними мікросервісами дало 14 балів проти 12 і 10. Ризики стилю (Kafka як єдина точка відмови, eventual consistency, обмеження одного хоста) компенсовано Transactional Outbox, ідемпотентними консюмерами та бюджетом ресурсів ≈ 7 ГБ із 16 ГБ.
-2. Архітектуру описано за моделлю C4 на трьох рівнях: контекст (3 актори, PSP), контейнери (5 незалежних мікросервісів із власними БД, API Gateway, Kafka, MinIO, засоби моніторингу) і компонентна структура Order Service за Clean Architecture з однонаправленими залежностями Inbound → Core ← Outbound.
+2. Архітектуру описано за моделлю C4 на трьох рівнях: контекст (3 актори, PSP), контейнери (5 незалежних мікросервісів із власними БД, API Gateway, Kafka, SeaweedFS, засоби моніторингу) і компонентна структура Order Service за Clean Architecture з однонаправленими залежностями Inbound → Core ← Outbound.
 3. Для трьох критичних вузлів (Outbox Relay, Idempotent Consumer з Retry і DLQ, обробка вебхука PSP) розроблено алгоритми з обмеженими циклами та обробкою відмов БД і зовнішніх систем.
 4. Спроєктовано модель безпеки за OWASP Top 10:2021: Argon2id, JWT RS256 із ротацією refresh token, RBAC Guards із фільтром за власником проти IDOR, захист від Mass Assignment через DTO і `ValidationPipe`, обмеження частоти та розміру запитів, аудит-лог і контроль вразливостей Trivy і Dependabot.
 5. Зовнішній контракт специфіковано в OpenAPI 3.0.3: 10 маршрутів API-REQ-01…10 з однозначним відображенням на контейнери, лімітами тіла запиту, політиками CORS, курсорною пагінацією та кодами помилок RFC 9457.
 6. Побудовано діаграму прецедентів (15 прецедентів, 6 акторів) і детальні специфікації UC-01 «Купити курс» та UC-02 «Отримати матеріал курсу» з передумовами, постумовами, 6 альтернативними потоками і 14 потоками винятків із задокументованими відкатами.
 7. Спроєктовано 4 реляційні бази PostgreSQL і read-модель Redis за принципом database-per-service; міжсервісні зв'язки реалізовано логічними посиланнями за UUID і доменними подіями.
-8. Інтеграційний аудит виявив і усунув 10 розбіжностей між даними, API, алгоритмами та сценаріями; критичних блокерів не залишилося. Документацію Розділу 2 перевіряє автоматичний лінтер Markdown у GitHub Actions, тож проєктні специфікації готові до реалізації в Розділі 3.
+8. Інтеграційний аудит виявив і усунув 12 розбіжностей між даними, API, алгоритмами та сценаріями; критичних блокерів не залишилося. Документацію Розділу 2 перевіряє автоматичний лінтер Markdown у GitHub Actions, тож проєктні специфікації готові до реалізації в Розділі 3.

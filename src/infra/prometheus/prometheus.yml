@@ -1,0 +1,19 @@
+# Збір метрик (SRS-NFR-OBS-01). Цілі мікросервісів будуть у стані DOWN, доки сервіси не реалізовано.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: microservices
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - identity-service:3000
+          - course-service:3000
+          - catalog-query-service:3000
+          - order-service:3000
+          - access-service:3000
