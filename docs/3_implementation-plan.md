@@ -21,17 +21,17 @@
 
 | Шар | Технології | Примітка |
 | :--- | :--- | :--- |
-| Мова, середовище | TypeScript (strict), Node.js LTS | Затверджений стек |
+| Мова, середовище | TypeScript (strict), Node.js 22 LTS, ECMAScript-модулі | [ADR-005](./adr/0005-esm-and-vitest.md) |
 | Бекенд | NestJS, `@nestjs/cqrs`, `@nestjs/schedule`, `@nestjs/terminus` | Health-endpoint для адмін-панелі |
 | Дані | PostgreSQL 16 + TypeORM (міграції), Redis 7 + `ioredis` | Database-per-service |
 | Брокер подій | Apache Kafka 4 (KRaft), `@confluentinc/kafka-javascript` | [ADR-002](./adr/0002-kafka-client-library.md) |
 | Об'єктне сховище | SeaweedFS (S3 API), `@aws-sdk/client-s3` | [ADR-003](./adr/0003-object-storage-seaweedfs.md) |
 | Платежі | LiqPay sandbox + PSP-емулятор у форматі LiqPay | [ADR-004](./adr/0004-payment-provider-liqpay.md) |
 | Безпека | `argon2`, `jose` (JWT RS256, JWKS), `class-validator`, `helmet` | [2.4](./2_design.md#24-безпека-застосунку-appsec) |
-| Спостережуваність | `nestjs-pino`, `prom-client`, Prometheus, Grafana | — |
+| Спостережуваність | `nestjs-pino`, `@prometheus-io/client`, Prometheus, Grafana | — |
 | Фронтенд | React, TypeScript, Vite, React Router, TanStack Query, Tailwind CSS | Типи API — `openapi-typescript` |
 | Інфраструктура | Docker, Docker Compose, Nginx (API Gateway) | Локальне розгортання однією командою |
-| Тестування | Jest, Testcontainers, Supertest, k6 | — |
+| Тестування | Vitest, Testcontainers, Supertest, k6 | [ADR-005](./adr/0005-esm-and-vitest.md) |
 | CI | GitHub Actions: lint, test, build, Trivy, SonarCloud, `docs-linter` | — |
 
 ## 3. Структура репозиторію
