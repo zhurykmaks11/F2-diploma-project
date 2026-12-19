@@ -51,7 +51,8 @@ for path, item in spec["paths"].items():
         if not req:
             errors.append(f"{method.upper()} {path}: немає x-api-req")
             continue
-        body = op.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
+        content = op.get("requestBody", {}).get("content", {})
+        body = next(iter(content.values()), {}).get("schema", {}) if content else {}
         body_schema = body.get("$ref", "").split("/")[-1] or None
         success = sorted(c for c in op["responses"] if c.startswith("2"))
         ops[req] = (method.upper(), path, body_schema, success)

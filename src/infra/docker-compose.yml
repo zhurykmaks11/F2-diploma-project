@@ -1,0 +1,197 @@
+# Інфраструктура платформи (Фаза 0). Мікросервіси додаються у Фазах 1–3.
+# Запуск:  cd src/infra && cp .env.example .env && docker compose up -d
+# Для доступу з хоста (IDE, DBeaver) додайте файл docker-compose.dev.yml:
+#          docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+
+x-postgres: &postgres
+  image: ${POSTGRES_IMAGE}
+  restart: unless-stopped
+  networks: [platform]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+  deploy:
+    resources:
+      limits: { memory: 512m }
+
+services:
+  # ---------- Бази даних: database-per-service (Розділ 2.7) ----------
+  identity-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: identity_db
+      POSTGRES_USER: identity
+      POSTGRES_PASSWORD: ${IDENTITY_DB_PASSWORD:?set in .env}
+    volumes: [identity-db:/var/lib/postgresql/data]
+
+  course-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: course_db
+      POSTGRES_USER: course
+      POSTGRES_PASSWORD: ${COURSE_DB_PASSWORD:?set in .env}
+    volumes: [course-db:/var/lib/postgresql/data]
+
+  order-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: order_db
+      POSTGRES_USER: order
+      POSTGRES_PASSWORD: ${ORDER_DB_PASSWORD:?set in .env}
+    volumes: [order-db:/var/lib/postgresql/data]
+
+  access-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: access_db
+      POSTGRES_USER: access
+      POSTGRES_PASSWORD: ${ACCESS_DB_PASSWORD:?set in .env}
+    volumes: [access-db:/var/lib/postgresql/data]
+
+  # ---------- Read-модель каталогу (Розділ 2.7.5) ----------
+  redis:
+    image: ${REDIS_IMAGE}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "384mb", "--maxmemory-policy", "noeviction"]
+    networks: [platform]
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits: { memory: 512m }
+
+  # ---------- Шина подій Apache Kafka, KRaft, 1 брокер (ADR-001, SRS-NFR-ENV-01) ----------
+  kafka:
+    image: ${KAFKA_IMAGE}
+    restart: unless-stopped
+    networks: [platform]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx1g
+    volumes: [kafka:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        limits: { memory: 1536m }
+
+  # Одноразове створення топіків (2.5.3). Після виконання контейнер завершується.
+  kafka-init:
+    image: ${KAFKA_IMAGE}
+    networks: [platform]
+    depends_on:
+      kafka: { condition: service_healthy }
+    volumes: [./kafka/create-topics.sh:/create-topics.sh:ro]
+    entrypoint: ["/bin/bash", "/create-topics.sh"]
+    restart: "no"
+
+  # ---------- Об'єктне сховище SeaweedFS, S3 API (ADR-003) ----------
+  seaweedfs:
+    image: ${SEAWEEDFS_IMAGE}
+    restart: unless-stopped
+    networks: [platform]
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set in .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?set in .env}
+    volumes:
+      - seaweedfs:/data
+      - ./seaweedfs/entrypoint.sh:/entrypoint-f2.sh:ro
+    entrypoint: ["/bin/sh", "/entrypoint-f2.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9333/cluster/status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: { memory: 512m }
+
+  # ---------- API Gateway (2.5.4, 2.5.5) ----------
+  gateway:
+    image: ${NGINX_IMAGE}
+    restart: unless-stopped
+    networks: [platform]
+    ports: ["8080:80"]
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ---------- Спостережуваність (SRS-NFR-OBS-01) ----------
+  prometheus:
+    image: ${PROMETHEUS_IMAGE}
+    restart: unless-stopped
+    networks: [platform]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    deploy:
+      resources:
+        limits: { memory: 512m }
+
+  grafana:
+    image: ${GRAFANA_IMAGE}
+    restart: unless-stopped
+    networks: [platform]
+    ports: ["3001:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana:/var/lib/grafana
+    depends_on: [prometheus]
+
+  # ---------- Інструмент розробника: перегляд топіків, DLQ, consumer lag ----------
+  kafka-ui:
+    image: ${KAFKA_UI_IMAGE}
+    profiles: [tools]
+    networks: [platform]
+    ports: ["8081:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: f2-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka: { condition: service_healthy }
+
+networks:
+  platform:
+    name: f2-platform
+
+volumes:
+  identity-db:
+  course-db:
+  order-db:
+  access-db:
+  redis:
+  kafka:
+  seaweedfs:
+  prometheus:
+  grafana:

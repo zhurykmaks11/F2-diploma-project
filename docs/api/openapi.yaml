@@ -37,7 +37,7 @@ tags:
   - name: Orders
     description: Оформлення та перегляд замовлень (Order Service)
   - name: Webhooks
-    description: Вхідні вебхуки платіжного провайдера (Order Service)
+    description: Вхідні callback платіжного провайдера LiqPay (Order Service)
   - name: Access
     description: Доступ до матеріалів курсів (Access Service)
 
@@ -195,7 +195,7 @@ paths:
       tags: [Orders]
       operationId: createOrder
       x-api-req: API-REQ-06
-      summary: Створити замовлення та checkout-сесію PSP
+      summary: Створити замовлення та посилання на оплату LiqPay
       description: |
         Реалізує SRS-FUN-13…16. Замовлення створюється у статусі `PENDING`; ціна фіксується з
         локального знімка курсу (`course_snapshot`). Подія `OrderCreated` записується в Outbox
@@ -238,7 +238,7 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
         '502':
-          description: PSP не відповів за 3 с після 2 повторів; замовлення збережено у статусі PENDING
+          description: Не вдалося сформувати посилання на оплату (помилка конфігурації PSP); замовлення збережено у статусі PENDING
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
@@ -275,27 +275,22 @@ paths:
       tags: [Webhooks]
       operationId: receivePspWebhook
       x-api-req: API-REQ-08
-      summary: Прийняти подію про результат оплати від PSP
+      summary: Прийняти callback LiqPay про результат оплати
       description: |
-        Реалізує SRS-FUN-17, SRS-FUN-27, SRS-NFR-SEC-05. Підпис перевіряється як
-        `HMAC-SHA256(secret, timestamp + "." + rawBody)`. Обробка ідемпотентна за `eventId`:
-        повторна доставка повертає 204 без змін стану. Алгоритм — Розділ 2.3.3, алгоритм А3.
+        Реалізує SRS-FUN-17, SRS-FUN-27, SRS-NFR-SEC-05 (ADR-004). Підпис перевіряється як
+        `Base64(SHA1(private_key + data + private_key))`; для успішних статусів платіж додатково
+        підтверджується запитом `action=status` до API LiqPay. Обробка ідемпотентна за парою
+        `payment_id:status`: повторна доставка повертає 200 без змін стану. Алгоритм — Розділ 2.3.3, А3.
       security:
         - pspSignature: []
-      parameters:
-        - name: X-PSP-Timestamp
-          in: header
-          required: true
-          description: Unix-час відправлення в секундах; відхилення понад 300 с — 401
-          schema: { type: integer, format: int64 }
       requestBody:
         required: true
         content:
-          application/json:
-            schema: { $ref: '#/components/schemas/PspWebhookEvent' }
+          application/x-www-form-urlencoded:
+            schema: { $ref: '#/components/schemas/LiqPayCallback' }
       responses:
-        '204':
-          description: Подію прийнято (у тому числі повторна доставка)
+        '200':
+          description: Callback прийнято (у тому числі повторна доставка і проміжні статуси)
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
@@ -303,13 +298,13 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
-        '413': { $ref: '#/components/responses/PayloadTooLarge' }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
         '404':
-          description: Замовлення з указаним sessionId не знайдено
+          description: Замовлення з указаним order_id не знайдено
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   /access/courses:
@@ -384,8 +379,10 @@ components:
     pspSignature:
       type: apiKey
       in: header
-      name: X-PSP-Signature
-      description: Hex-рядок HMAC-SHA256 підпису тіла запиту спільним секретом PSP.
+      name: X-LiqPay-Signature-In-Body
+      description: |
+        Фактичний підпис передається не в заголовку, а в полі `signature` тіла форми:
+        `Base64(SHA1(private_key + data + private_key))` (ADR-004). Схему наведено для документування.
 
   parameters:
     CourseId:
@@ -558,20 +555,31 @@ components:
             checkoutUrl:
               type: string
               format: uri
-              description: URL hosted checkout-сторінки PSP
+              description: URL сторінки оплати LiqPay Checkout з параметрами data і signature
 
-    PspWebhookEvent:
+    LiqPayCallback:
       type: object
-      required: [eventId, type, sessionId, amount, occurredAt]
+      additionalProperties: false
+      required: [data, signature]
+      description: Форма callback LiqPay; `data` після декодування відповідає схемі LiqPayPayment.
       properties:
-        eventId: { type: string, minLength: 1, maxLength: 255 }
-        type:
+        data: { type: string, format: byte, maxLength: 60000, description: Base64(JSON LiqPayPayment) }
+        signature: { type: string, maxLength: 64, description: Base64(SHA1(private_key + data + private_key)) }
+
+    LiqPayPayment:
+      type: object
+      required: [order_id, payment_id, status, amount, currency]
+      description: Поля декодованого `data`, які використовує система (інші поля ігноруються).
+      properties:
+        order_id: { type: string, format: uuid, description: Ідентифікатор замовлення в системі }
+        payment_id: { type: integer, format: int64 }
+        status:
           type: string
-          enum: [payment.succeeded, payment.failed]
-        sessionId: { type: string, minLength: 1, maxLength: 255 }
-        paymentId: { type: string, maxLength: 255 }
-        amount: { $ref: '#/components/schemas/Money' }
-        occurredAt: { type: string, format: date-time }
+          description: success і sandbox — успішна оплата; failure і error — відмова; інші — проміжні
+          example: sandbox
+        amount: { type: number, description: Сума в основних одиницях валюти, напр. 499.00 }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        action: { type: string, example: pay }
 
     AccessGrant:
       type: object
