@@ -54,3 +54,18 @@ cd src/infra
 cp .env.example .env
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 ```
+
+### Розробка коду
+
+Потрібні Node.js 22 LTS (`.nvmrc`) і pnpm (`corepack enable`). Монорепозиторій — pnpm workspaces, ECMAScript-модулі, тести на Vitest ([ADR-005](docs/adr/0005-esm-and-vitest.md)).
+
+```bash
+pnpm install
+pnpm lint        # ESLint, зокрема правило залежностей Clean Architecture
+pnpm typecheck
+pnpm test        # unit та інтеграційні тести (pnpm test:cov — з покриттям)
+pnpm build
+pnpm contracts:generate   # типи TypeScript з docs/api/openapi.yaml
+```
+
+Спільні бібліотеки описано в [src/libs/README.md](src/libs/README.md).

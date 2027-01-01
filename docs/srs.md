@@ -197,13 +197,13 @@
 
 | Вимога | Метод (ISO 29148) | Інструмент | Критерій проходження |
 | :--- | :--- | :--- | :--- |
-| SRS-FUN-01…03 | Test | Jest + Supertest (e2e) | Коректні коди HTTP 201/200/401; ротація refresh token підтверджена тестом повторного використання |
-| SRS-FUN-04 | Test | Jest + Supertest, Postman/Newman | Матриця «роль × endpoint»: усі заборонені комбінації повертають 403 |
-| SRS-FUN-05, SRS-NFR-SEC-09 | Test, Inspection | Jest (integration, Testcontainers PostgreSQL); SQL-запит перевірки | Після видалення в БД відсутні e-mail та ім'я; записи замовлень збережено |
-| SRS-FUN-07…12 | Test | Jest + Supertest; Testcontainers (Kafka, Redis) | Зміна курсу відображається у `GET /catalog` після обробки події |
-| SRS-FUN-13…18, SRS-FUN-27 | Test | Jest (unit domain), Supertest (e2e), PSP-емулятор у форматі LiqPay | Переходи станів `PENDING → PAID / EXPIRED / PAYMENT_FAILED` відповідають алгоритму А3 (Розділ 2.3.3) |
+| SRS-FUN-01…03 | Test | Vitest + Supertest (e2e) | Коректні коди HTTP 201/200/401; ротація refresh token підтверджена тестом повторного використання |
+| SRS-FUN-04 | Test | Vitest + Supertest, Postman/Newman | Матриця «роль × endpoint»: усі заборонені комбінації повертають 403 |
+| SRS-FUN-05, SRS-NFR-SEC-09 | Test, Inspection | Vitest (integration, Testcontainers PostgreSQL); SQL-запит перевірки | Після видалення в БД відсутні e-mail та ім'я; записи замовлень збережено |
+| SRS-FUN-07…12 | Test | Vitest + Supertest; Testcontainers (Kafka, Redis) | Зміна курсу відображається у `GET /catalog` після обробки події |
+| SRS-FUN-13…18, SRS-FUN-27 | Test | Vitest (unit domain), Supertest (e2e), PSP-емулятор у форматі LiqPay | Переходи станів `PENDING → PAID / EXPIRED / PAYMENT_FAILED` відповідають алгоритму А3 (Розділ 2.3.3) |
 | SRS-FUN-15, SRS-NFR-REL-01 | Test (fault injection) | Testcontainers; `docker stop kafka` на 5 хв під час потоку замовлень | Кількість подій у Kafka після відновлення = кількість замовлень |
-| SRS-FUN-20 | Test | Jest + Testcontainers (Kafka) | Після 5 невдалих спроб подія з'являється в `<topic>.dlq` |
+| SRS-FUN-20 | Test | Vitest + Testcontainers (Kafka) | Після 5 невдалих спроб подія з'являється в `<topic>.dlq` |
 | SRS-FUN-22, SRS-NFR-REL-02 | Test | Скрипт повторної публікації 1000 подій з однаковим `eventId` | Кількість Access Grant = 1 |
 | SRS-FUN-23 | Test | Supertest | URL недійсний після 15 хв; користувач без доступу отримує 403 |
 | SRS-NFR-PERF-01…03 | Test (load) | k6 (сценарії `constant-arrival-rate` та Spike Testing) | Thresholds k6: `http_req_duration{type:query} p(95)<120`, `{type:command} p(95)<250`, `http_req_failed<0.01` |
@@ -212,13 +212,13 @@
 | SRS-NFR-REL-04 | Inspection, Test | `docker compose ps`; health-check у CI | Усі контейнери у стані `healthy` |
 | SRS-NFR-REL-05 | Demonstration | Скрипт `pg_dump` / `pg_restore` | Відновлення бази з копії ≤ 1 год |
 | SRS-NFR-SEC-01 | Test | `testssl.sh`, OWASP ZAP baseline scan | TLS 1.2 та нижче відхиляються; 0 High alerts ZAP |
-| SRS-NFR-SEC-02, SEC-03 | Test, Inspection | Jest; перевірка схеми БД | Алгоритм у заголовку JWT — RS256; хеш паролів має префікс `$argon2id$` |
+| SRS-NFR-SEC-02, SEC-03 | Test, Inspection | Vitest; перевірка схеми БД | Алгоритм у заголовку JWT — RS256; хеш паролів має префікс `$argon2id$` |
 | SRS-NFR-SEC-04 | Test | k6 (сплеск 50 req/s з одного IP) | Відповіді понад ліміт — HTTP 429 |
-| SRS-NFR-SEC-05, SEC-06 | Test | Jest + Supertest (негативні сценарії) | Невалідний підпис → 401; невалідний DTO → 400 |
+| SRS-NFR-SEC-05, SEC-06 | Test | Vitest + Supertest (негативні сценарії) | Невалідний підпис → 401; невалідний DTO → 400 |
 | SRS-NFR-SEC-07 | Inspection | Code review, пошук за шаблонами (grep/Semgrep) | Відсутні поля PAN/CVV |
 | SRS-NFR-SEC-08, MAINT-02 | Analysis | Trivy, SonarQube, ESLint у GitHub Actions | Pipeline зелений, Quality Gate — Passed |
 | SRS-NFR-OBS-01, OBS-02 | Inspection | Prometheus targets, Grafana dashboard, вибірка логів | Усі targets у стані UP; `correlationId` присутній у логах трьох сервісів одного запиту |
-| SRS-NFR-MAINT-01 | Analysis | Jest `--coverage` у CI | Coverage ≥ 70 % для domain та application |
+| SRS-NFR-MAINT-01 | Analysis | Vitest `--coverage` у CI | Coverage ≥ 70 % для domain та application |
 
 ---
 

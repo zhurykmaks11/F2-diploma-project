@@ -21,17 +21,17 @@
 
 | Шар | Технології | Примітка |
 | :--- | :--- | :--- |
-| Мова, середовище | TypeScript (strict), Node.js LTS | Затверджений стек |
+| Мова, середовище | TypeScript (strict), Node.js 22 LTS, ECMAScript-модулі | [ADR-005](./adr/0005-esm-and-vitest.md) |
 | Бекенд | NestJS, `@nestjs/cqrs`, `@nestjs/schedule`, `@nestjs/terminus` | Health-endpoint для адмін-панелі |
 | Дані | PostgreSQL 16 + TypeORM (міграції), Redis 7 + `ioredis` | Database-per-service |
 | Брокер подій | Apache Kafka 4 (KRaft), `@confluentinc/kafka-javascript` | [ADR-002](./adr/0002-kafka-client-library.md) |
 | Об'єктне сховище | SeaweedFS (S3 API), `@aws-sdk/client-s3` | [ADR-003](./adr/0003-object-storage-seaweedfs.md) |
 | Платежі | LiqPay sandbox + PSP-емулятор у форматі LiqPay | [ADR-004](./adr/0004-payment-provider-liqpay.md) |
 | Безпека | `argon2`, `jose` (JWT RS256, JWKS), `class-validator`, `helmet` | [2.4](./2_design.md#24-безпека-застосунку-appsec) |
-| Спостережуваність | `nestjs-pino`, `prom-client`, Prometheus, Grafana | — |
+| Спостережуваність | `nestjs-pino`, `@prometheus-io/client`, Prometheus, Grafana | — |
 | Фронтенд | React, TypeScript, Vite, React Router, TanStack Query, Tailwind CSS | Типи API — `openapi-typescript` |
 | Інфраструктура | Docker, Docker Compose, Nginx (API Gateway) | Локальне розгортання однією командою |
-| Тестування | Jest, Testcontainers, Supertest, k6 | — |
+| Тестування | Vitest, Testcontainers, Supertest, k6 | [ADR-005](./adr/0005-esm-and-vitest.md) |
 | CI | GitHub Actions: lint, test, build, Trivy, SonarCloud, `docs-linter` | — |
 
 ## 3. Структура репозиторію
@@ -72,7 +72,7 @@ src/
 
 - Гілка на кожну фічу (`feature/identity-service`, `feature/order-service`…), Pull Request у `main` із зеленим CI.
 - Повідомлення комітів — Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`).
-- Definition of Done для сервісу: ендпоінти відповідають `openapi.yaml`; unit-тести домену; інтеграційний тест з Testcontainers; Dockerfile (non-root); метрики й health-endpoint; запис AI Insights у Notion.
+- Definition of Done для сервісу: ендпоінти відповідають `openapi.yaml`; unit-тести домену; інтеграційний тест з Testcontainers; Dockerfile (non-root); метрики й health-endpoint.
 - Зміни архітектури фіксуються новим ADR і правкою Розділу 2 в тому самому PR.
 
 ## 6. Ризики реалізації
@@ -82,4 +82,5 @@ src/
 | Обсяг роботи перевищує час | MoSCoW: Could і Should виконуються лише після стабільних Must |
 | LiqPay не може надіслати callback на локальний комп'ютер | Тунель (cloudflared) для демонстрації; перевірка статусу через API LiqPay (`action: status`) як резервний канал ([ADR-004](./adr/0004-payment-provider-liqpay.md)) |
 | Навантажувальний тест не можна проводити через sandbox LiqPay | PSP-емулятор у форматі LiqPay за тим самим портом `IPaymentGateway` |
+| Вразливості транзитивних залежностей (tar 7.x у @confluentinc/kafka-javascript) | Trivy у CI блокує HIGH/CRITICAL; install-time залежність без фіксу в гілці 7.x прийнята з обґрунтуванням і строком дії в `.trivyignore`; Dependabot стежить за новими релізами |
 | Ресурси одного хоста | 32 ГБ RAM на робочому ПК; бюджет стеку ≈ 7 ГБ ([2.1.3](./2_design.md#213-ризики-стилю-та-компенсаційні-заходи)) |

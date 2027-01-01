@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: npm # pnpm-lock.yaml підтримується екосистемою npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      nestjs:
+        patterns: ["@nestjs/*"]
+      tooling:
+        patterns: ["eslint*", "@eslint/*", "typescript-eslint", "prettier", "vitest", "@vitest/*", "vite"]
+    ignore:
+      # typescript-eslint підтримує TypeScript < 6.1 — оновлення TS вручну після його підтримки.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+
+  - package-ecosystem: docker-compose
+    directory: /src/infra
+    schedule:
+      interval: monthly

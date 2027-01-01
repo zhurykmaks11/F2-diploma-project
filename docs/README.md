@@ -21,6 +21,7 @@
 | [`adr/0002-kafka-client-library.md`](./adr/0002-kafka-client-library.md) | ADR-002: клієнт Kafka `@confluentinc/kafka-javascript` | Approved |
 | [`adr/0003-object-storage-seaweedfs.md`](./adr/0003-object-storage-seaweedfs.md) | ADR-003: SeaweedFS замість MinIO | Approved |
 | [`adr/0004-payment-provider-liqpay.md`](./adr/0004-payment-provider-liqpay.md) | ADR-004: LiqPay (sandbox) і PSP-емулятор | Approved |
+| [`adr/0005-esm-and-vitest.md`](./adr/0005-esm-and-vitest.md) | ADR-005: ECMAScript-модулі та Vitest | Approved |
 | [`3_implementation-plan.md`](./3_implementation-plan.md) | План програмної реалізації: пріоритети MoSCoW, стек, фази 0–5 | In Progress |
 
 ## Календарний план виконання кваліфікаційної роботи

@@ -5,7 +5,7 @@ Docker Compose піднімає всі допоміжні компоненти �
 | Сервіс | Призначення | Порт на хості |
 | :--- | :--- | :--- |
 | `identity-db`, `course-db`, `order-db`, `access-db` | PostgreSQL 16, окрема БД на кожен мікросервіс | 5433–5436 (лише з `docker-compose.dev.yml`) |
-| `redis` | Read-модель каталогу | 6379 (dev) |
+| `redis` | Read-модель каталогу | 6380 (dev, змінна `REDIS_HOST_PORT`) |
 | `kafka` + `kafka-init` | Apache Kafka 4 (KRaft, 1 брокер), створення топіків | 29092 (dev) |
 | `seaweedfs` | Об'єктне сховище, S3 API ([ADR-003](../../docs/adr/0003-object-storage-seaweedfs.md)) | 8333 (dev) |
 | `gateway` | Nginx: маршрутизація, rate limiting, ліміти тіла | 8080 |
