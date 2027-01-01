@@ -72,7 +72,7 @@ src/
 
 - Гілка на кожну фічу (`feature/identity-service`, `feature/order-service`…), Pull Request у `main` із зеленим CI.
 - Повідомлення комітів — Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`).
-- Definition of Done для сервісу: ендпоінти відповідають `openapi.yaml`; unit-тести домену; інтеграційний тест з Testcontainers; Dockerfile (non-root); метрики й health-endpoint; запис AI Insights у Notion.
+- Definition of Done для сервісу: ендпоінти відповідають `openapi.yaml`; unit-тести домену; інтеграційний тест з Testcontainers; Dockerfile (non-root); метрики й health-endpoint.
 - Зміни архітектури фіксуються новим ADR і правкою Розділу 2 в тому самому PR.
 
 ## 6. Ризики реалізації
