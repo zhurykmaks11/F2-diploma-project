@@ -1,0 +1,10 @@
+# Єдині закінчення рядків LF для всіх текстових файлів, незалежно від ОС.
+# Без цього Git на Windows (core.autocrlf=true) перетворює *.sh на CRLF,
+# і shell-скрипти всередині Linux-контейнерів (SeaweedFS, kafka-init) падають.
+* text=auto eol=lf
+
+*.png  binary
+*.jpg  binary
+*.docx binary
+*.pdf  binary
+*.mdj  binary
