@@ -82,4 +82,5 @@ src/
 | Обсяг роботи перевищує час | MoSCoW: Could і Should виконуються лише після стабільних Must |
 | LiqPay не може надіслати callback на локальний комп'ютер | Тунель (cloudflared) для демонстрації; перевірка статусу через API LiqPay (`action: status`) як резервний канал ([ADR-004](./adr/0004-payment-provider-liqpay.md)) |
 | Навантажувальний тест не можна проводити через sandbox LiqPay | PSP-емулятор у форматі LiqPay за тим самим портом `IPaymentGateway` |
+| Вразливості транзитивних залежностей (tar 7.x у @confluentinc/kafka-javascript) | Trivy у CI блокує HIGH/CRITICAL; install-time залежність без фіксу в гілці 7.x прийнята з обґрунтуванням і строком дії в `.trivyignore`; Dependabot стежить за новими релізами |
 | Ресурси одного хоста | 32 ГБ RAM на робочому ПК; бюджет стеку ≈ 7 ГБ ([2.1.3](./2_design.md#213-ризики-стилю-та-компенсаційні-заходи)) |
