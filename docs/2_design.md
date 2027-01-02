@@ -694,7 +694,7 @@ graph TD
 | Механізм | Параметри | Вимога |
 | :--- | :--- | :--- |
 | Хешування паролів | Argon2id (`argon2`, libsodium): `memoryCost = 19 456 KiB` (19 МіБ), `timeCost = 2`, `parallelism = 1`, сіль 16 байт, хеш 32 байти — мінімальна конфігурація OWASP Password Storage Cheat Sheet | [SRS-NFR-SEC-03](./srs.md#srs-nfr-sec-03) |
-| Політика пароля | 12–128 символів, перевірка за списком 10 000 найпоширеніших паролів; без вимог до складу (NIST SP 800-63B) | [SRS-FUN-01](./srs.md#srs-fun-01) |
+| Політика пароля | 12–128 символів, перевірка за словником поширених паролів zxcvbn-ts (≈ 49 000 записів; серед топ-10 000 лише 25 паролів мають довжину ≥ 12); без вимог до складу (NIST SP 800-63B) | [SRS-FUN-01](./srs.md#srs-fun-01) |
 | Access token | JWT RS256, ключ RSA 2048 біт, TTL 15 хв; claims `sub`, `role`, `iat`, `exp`, `jti`, `kid`. Перевіряється лише `alg = RS256`, токени з `alg: none` або HS256 відхиляються | [SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02) |
 | Публікація ключів | JWKS `/.well-known/jwks.json`; ротація ключа кожні 90 діб, старий ключ публікується ще 15 хв (TTL access token) | [SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02) |
 | Refresh token | Випадкові 256 біт, у БД — лише SHA-256 хеш; TTL 7 діб; cookie `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`. Ротація при кожному використанні; повторне використання старого токена анулює всю «сім'ю» токенів користувача | [SRS-FUN-03](./srs.md#srs-fun-03) |
@@ -1077,6 +1077,9 @@ erDiagram
     varchar(100) display_name
     user_role role "ENUM: STUDENT, AUTHOR, ADMIN"
     user_status status "ENUM: ACTIVE, BLOCKED, ANONYMIZED"
+    smallint failed_login_attempts "лічильник у вікні 15 хв"
+    timestamptz first_failed_login_at "NULL, початок вікна"
+    timestamptz locked_until "NULL, тимчасове блокування"
     timestamptz created_at
     timestamptz updated_at
     timestamptz anonymized_at "NULL, GDPR"
@@ -1100,7 +1103,8 @@ erDiagram
 | `users.password_hash` | varchar(255) | NOT NULL | Хеш Argon2id ([SRS-NFR-SEC-03](./srs.md#srs-nfr-sec-03)). |
 | `users.role` | user_role | NOT NULL, DEFAULT `STUDENT` | RBAC ([SRS-FUN-04](./srs.md#srs-fun-04)). |
 | `users.status` | user_status | NOT NULL | `ANONYMIZED` після запиту GDPR ([SRS-FUN-05](./srs.md#srs-fun-05)). |
-| `users.version` | int | NOT NULL, DEFAULT 0 | Optimistic locking. |
+| `users.failed_login_attempts`, `first_failed_login_at`, `locked_until` | smallint, timestamptz | NOT NULL DEFAULT 0; NULL; NULL | Захист від перебору: 10 невдалих входів за 15 хв блокують обліковий запис на 15 хв ([2.4.2](#242-автентифікація-та-керування-сесіями)). |
+| `users.version` | int | NOT NULL, DEFAULT 0 | Optimistic locking (зокрема для лічильника невдалих входів при паралельних запитах). |
 | `refresh_tokens.token_hash` | char(64) | UNIQUE | SHA-256 токена; відкритий токен не зберігається. |
 | `refresh_tokens.family_id` | uuid | NOT NULL, INDEX | Ланцюжок ротації: повторне використання відкликаного токена анулює всю сім'ю ([SRS-FUN-03](./srs.md#srs-fun-03)). |
 | `refresh_tokens.expires_at`, `revoked_at` | timestamptz | `revoked_at` NULL | TTL 7 діб ([SRS-NFR-SEC-02](./srs.md#srs-nfr-sec-02)). |
