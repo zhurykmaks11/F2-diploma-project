@@ -20,6 +20,8 @@ export function configureHttpApp(app: INestApplication): INestApplication {
     exclude: [
       { path: 'metrics', method: RequestMethod.GET },
       { path: 'health', method: RequestMethod.GET },
+      { path: 'health/live', method: RequestMethod.GET },
+      { path: 'health/ready', method: RequestMethod.GET },
       { path: '.well-known/jwks.json', method: RequestMethod.GET },
     ],
   });
