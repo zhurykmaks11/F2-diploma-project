@@ -3,3 +3,9 @@ packages:
   - "src/libs/*"
 onlyBuiltDependencies:
   - "@confluentinc/kafka-javascript"
+# Нативні збірки не потрібні: argon2 має готові prebuilds; решта — залежності Testcontainers.
+ignoredBuiltDependencies:
+  - argon2
+  - cpu-features
+  - protobufjs
+  - ssh2
