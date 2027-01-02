@@ -58,8 +58,11 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Unit and integration tests
+      - name: Unit tests (with coverage)
         run: pnpm test:cov
+
+      - name: Integration tests (Testcontainers, PostgreSQL)
+        run: pnpm test:int
 
       - name: Build
         run: pnpm build

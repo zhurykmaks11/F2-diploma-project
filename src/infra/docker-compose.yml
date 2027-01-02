@@ -1,4 +1,4 @@
-# Інфраструктура платформи (Фаза 0). Мікросервіси додаються у Фазах 1–3.
+# Інфраструктура платформи і мікросервіси (додаються у Фазах 1–3).
 # Запуск:  cd src/infra && cp .env.example .env && docker compose up -d
 # Для доступу з хоста (IDE, DBeaver) додайте файл docker-compose.dev.yml:
 #          docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
@@ -129,6 +129,26 @@ services:
       resources:
         limits: { memory: 512m }
 
+  # ---------- Мікросервіси (Фаза 1+) ----------
+  identity-service:
+    build:
+      context: ../..
+      dockerfile: src/apps/identity-service/Dockerfile
+    image: f2/identity-service:dev
+    restart: unless-stopped
+    networks: [platform]
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: info
+      DATABASE_URL: postgres://identity:${IDENTITY_DB_PASSWORD:?set in .env}@identity-db:5432/identity_db
+      JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private_key
+    secrets: [jwt_private_key]
+    depends_on:
+      identity-db: { condition: service_healthy }
+    deploy:
+      resources:
+        limits: { memory: 256m }
+
   # ---------- API Gateway (2.5.4, 2.5.5) ----------
   gateway:
     image: ${NGINX_IMAGE}
@@ -184,6 +204,11 @@ services:
 networks:
   platform:
     name: f2-platform
+
+# Ключ підпису JWT (RS256). Створюється командою: pnpm --filter @f2/identity-service keygen
+secrets:
+  jwt_private_key:
+    file: ./secrets/jwt-private.pem
 
 volumes:
   identity-db:
